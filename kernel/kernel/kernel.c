@@ -6,6 +6,8 @@
 #include "drivers/pic.h"
 #include "drivers/pit.h"
 
+#include "fs/initramfs.h"
+
 #include "kernel/gdt.h"
 #include "kernel/idt.h"
 #include "kernel/syscall.h"
@@ -25,14 +27,16 @@ void kernel_main(uint32_t info_ptr, uint32_t magic) {
     pmm_init(info_ptr);
     vmm_init();
     heap_init();
+    initramfs_init(info_ptr);
     framebuffer_init(info_ptr);
+
     console_init(FB_COLOR_BLACK);
     char c = '!';
     int num_d = -67;
     uint64_t num_u = 1234567890;
     uint64_t num_x = 0xDEADBEEF;
     int num_o = 64;
-    console_printf("%s is a test msg%c %d %u %x %o", "This", c, num_d, num_u, num_x, num_o);
+    console_printf("%s is a test msg%c %d %u %x %o\n", "This", c, num_d, num_u, num_x, num_o);
 
     ktest_pre_mt(kernel_main);
 

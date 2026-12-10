@@ -1,0 +1,12 @@
+#ifndef INITRAMFS_H
+#define INITRAMFS_H
+
+#include "mm/def.h"
+
+int initramfs_init(uint32_t);
+uint64_t initramfs_phys_start();
+uint64_t initramfs_phys_end();
+const uint8_t *initramfs_base();
+uint64_t initramfs_size();
+
+#endif

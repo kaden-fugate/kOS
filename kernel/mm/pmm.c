@@ -2,6 +2,7 @@
 
 #include "drivers/serial.h"
 #include "kernel/cpu.h"
+#include "kernel/multiboot.h"
 
 static uint64_t total_blocks;
 
@@ -174,10 +175,10 @@ void pmm_init(uint32_t info_addr) {
     uint8_t *tag_ptr = mb_ptr + 8;                                             // [SECTION 1.0 -> 1] skip past size + magic
     uint32_t mb_size  = *(uint32_t *) mb_ptr;                                  // [SECTION 1.0 -> 2] multiboot header defines size of tag region
 
-    struct mb_tag *mmap_tag = NULL;
+    struct mb2_tag *mmap_tag = NULL;
     
     while (tag_ptr < mb_ptr + mb_size) {                                       // [SECTION 1.0 -> 3] iterate over each tag
-        struct mb_tag *tag = (struct mb_tag *) tag_ptr;
+        struct mb2_tag *tag = (struct mb2_tag *) tag_ptr;
 
         if (!tag->type) break;                                                 // [SECTION 1.0 -> 3.a] terminator tag, stop
 

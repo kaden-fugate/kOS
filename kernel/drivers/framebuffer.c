@@ -1,16 +1,7 @@
 #include "framebuffer.h"
-#include "mm/vmm.h"
 #include "drivers/serial.h"
-
-struct mb2_tag {
-    uint32_t type;
-    uint32_t size;
-} __attribute__((packed));
-
-struct mb2_info {
-    uint32_t total_size;
-    uint32_t reserved;
-} __attribute__((packed));
+#include "kernel/multiboot.h"
+#include "mm/vmm.h"
 
 struct mb2_tag_framebuffer {
     uint32_t type;
