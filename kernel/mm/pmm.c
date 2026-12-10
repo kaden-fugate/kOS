@@ -4,6 +4,16 @@
 #include "kernel/cpu.h"
 #include "kernel/multiboot.h"
 
+#define MAX_RESERVED_RANGES 16
+
+typedef struct {
+    uint64_t start; /* inclusive */
+    uint64_t end;   /* exclusive */
+} reserved_range;
+
+static reserved_range reserved_ranges[MAX_RESERVED_RANGES];
+static uint32_t n_reserved = 0;
+
 static uint64_t total_blocks;
 
 /* ------------------------------------------------------------------------- *\
@@ -145,6 +155,57 @@ void check_sum(uint64_t reported_free) {
         "\n[check_sum] counted free: %u\n[check_sum] reported free: %u\n[check_sum] diff: %u\n\n", 
         free_bytes, reported_free, diff
     );
+}
+
+static uint64_t seed_unreserved_frames(uint64_t frame_start, uint64_t frame_end) {
+    uint64_t free_bytes = 0;
+    uint64_t cursor     = frame_start;
+
+    for (uint32_t i = 0; i < n_reserved; i++) {
+        uint64_t reserved_start = reserved_ranges[i].start / PAGE_SIZE;
+        uint64_t reserved_end   = reserved_ranges[i].end / PAGE_SIZE;
+
+        // reserved page(s) end before this frame starts
+        if (reserved_end <= cursor) continue;
+
+        // later reserved page(s) cannot overlap on this region (assuming reserved ranges
+        // are sorted)
+        if (reserved_start >= frame_end) break;
+
+        uint64_t skip_start = cursor;
+        if (skip_start < reserved_start)
+            skip_start = reserved_start;
+
+        uint64_t skip_end = reserved_end;
+        if (skip_end > frame_end)
+            skip_end = frame_end;
+
+        if (skip_start < skip_end) {
+            serial_printf(
+                "[pmm] skip reserve[%d]: [%x, %x), size=%u bytes\n",
+                i,
+                skip_start * PAGE_SIZE,
+                skip_end * PAGE_SIZE,
+                (skip_end - skip_start) * PAGE_SIZE
+            );
+        }
+
+        if (cursor < reserved_start) {
+            seed_region(cursor, reserved_start);
+            free_bytes += (reserved_start - cursor) * PAGE_SIZE;
+        }
+
+        if (reserved_end > cursor) cursor = reserved_end;
+        if (cursor >= frame_end) return free_bytes;
+    }
+
+    /* Seed the usable tail after the final reservation. */
+    if (cursor < frame_end) {
+        seed_region(cursor, frame_end);
+        free_bytes += (frame_end - cursor) * PAGE_SIZE;
+    }
+
+    return free_bytes;
 }
 
 void pmm_init(uint32_t info_addr) {
@@ -315,10 +376,11 @@ void pmm_init(uint32_t info_addr) {
     \* ------------------------------------------------------------------------- */
 
     /* --------------------------- SECTION 3.0 BEGIN ----------------------------*/
-    uint64_t      free_bytes = 0x0;
+    uint64_t free_bytes = 0;
 
-    uint64_t reserved_start = (uint64_t) 0x100000 / PAGE_SIZE;
-    uint64_t reserved_end   = ((uint64_t) dat_ptr + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t reserved_start = 0x100000;
+    uint64_t reserved_end   = (dat_ptr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+    pmm_reserve_range(reserved_start, reserved_end);
 
     serial_printf("[pmm_init]:\tkernel reserve size: %u\n", 
         reserved_end * PAGE_SIZE - reserved_start * PAGE_SIZE);
@@ -327,22 +389,10 @@ void pmm_init(uint32_t info_addr) {
     while (ent_ptr < ent_end) {                                                // [SECTION 3.0 -> 2] each entry...
         struct mmap_entry *ent = (struct mmap_entry *) ent_ptr;                 
         if (ent->type == 1) {                                                  // [SECTION 3.0 -> 3.a] usable RAM
-            
-            uint64_t rgn_start = ent->base_addr;
-            uint64_t rgn_end   = ent->base_addr + ent->len;
+            uint64_t frame_start = (ent->base_addr + PAGE_SIZE - 1) / PAGE_SIZE;    // [SECTION 3.0 -> 3.a.i] first page in memory region
+            uint64_t frame_end   = (ent->base_addr + ent->len) / PAGE_SIZE;
 
-            uint64_t frame_start = (rgn_start + PAGE_SIZE - 1) / PAGE_SIZE;    // [SECTION 3.0 -> 3.a.i] first page in memory region
-            uint64_t frame_end   = rgn_end / PAGE_SIZE;
-
-            uint64_t seed_start = frame_start;
-            if (seed_start < reserved_end)
-                seed_start = reserved_end;
-
-            if (seed_start < frame_end) {
-                seed_region(seed_start, frame_end);
-                free_bytes += (frame_end - seed_start) * PAGE_SIZE;
-            }
-            
+            free_bytes += seed_unreserved_frames(frame_start, frame_end);
         }
         ent_ptr += ent_sz;
     }
@@ -502,4 +552,29 @@ void pmm_test() {
     pmm_free(phys_list, 9);
 
     serial_print("[kernel_main] ALL MEM FREED.\n");
+}
+
+int pmm_reserve_range(uint64_t start, uint64_t end) {
+    if (start >= end || n_reserved >= MAX_RESERVED_RANGES) {
+        return -1;
+    }
+
+    serial_printf("[pmm]: reserve range [%x %x).\n", start, end);
+
+    // fully reserve the entire page
+    start &= ~(PAGE_SIZE - 1);
+    end = (end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+
+    uint32_t i = n_reserved;
+
+    while (i > 0 && reserved_ranges[i - 1].start > start) {
+        reserved_ranges[i] = reserved_ranges[i - 1];
+        i--;
+    }
+
+    reserved_ranges[i].start = start;
+    reserved_ranges[i].end   = end;
+    n_reserved++;
+
+    return 0;
 }

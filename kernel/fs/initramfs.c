@@ -2,6 +2,7 @@
 
 #include "drivers/serial.h"
 #include "kernel/multiboot.h"
+#include "kutil/string.h"
 
 static const uint8_t *archive_base;
 static uint64_t archive_phys_start;
@@ -63,4 +64,31 @@ const uint8_t *initramfs_base() {
 
 uint64_t initramfs_size() {
     return archive_phys_end - archive_phys_start;
+}
+
+int initramfs_validate() {
+    if (archive_base == NULL) {
+        serial_print("[initramfs_validate]: archive_base NULL!\n");
+        return -1;
+    }
+    else if (initramfs_size() < 110) {
+        serial_printf("[initramfs_validate]: initramfs size < 110! (%u)\n", 
+            initramfs_size());
+        return -1;
+    }
+
+    char first_6[7]  = {0};
+    char expected[7] = "070701\0";
+    memcpy(first_6, archive_base, 6);
+
+    if (memcmp(first_6, expected, 6) != 0) {
+        serial_printf("[initramfs_validate]: first 6 bytes are not 070701! (%s)\n", 
+            first_6);
+        return -1;
+    }
+
+    serial_printf("[initramfs_validate]: archive base=[%x], size=[%u], "
+        "first 6 bytes=[%s].\n", archive_base, initramfs_size(), first_6);
+
+    return 0;
 }

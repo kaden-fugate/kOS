@@ -116,6 +116,11 @@ void console_print(const char *s) {
 }
 
 static void print_uint(uint64_t num, uint8_t base) {
+    if (num == 0) {
+        console_putc('0');
+        return;
+    }
+
     char s[256] = {0};
     const char chars[16] = "0123456789ABCDEF";
     uint16_t i = 0;

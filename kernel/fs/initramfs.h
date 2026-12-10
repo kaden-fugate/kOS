@@ -8,5 +8,6 @@ uint64_t initramfs_phys_start();
 uint64_t initramfs_phys_end();
 const uint8_t *initramfs_base();
 uint64_t initramfs_size();
+int initramfs_validate();
 
 #endif

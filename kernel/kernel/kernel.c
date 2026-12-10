@@ -24,10 +24,11 @@ void kernel_main(uint32_t info_ptr, uint32_t magic) {
     serial_init();
     gdt_init();
     idt_init();
+    initramfs_init(info_ptr);
+    pmm_reserve_range(initramfs_phys_start(), initramfs_phys_end());
     pmm_init(info_ptr);
     vmm_init();
     heap_init();
-    initramfs_init(info_ptr);
     framebuffer_init(info_ptr);
 
     console_init(FB_COLOR_BLACK);

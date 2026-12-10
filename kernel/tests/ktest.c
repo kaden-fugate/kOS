@@ -4,6 +4,8 @@
 #include "drivers/pic.h"
 #include "drivers/pit.h"
 
+#include "fs/initramfs.h"
+
 #include "kernel/task.h"
 
 #include "mm/pmm.h"
@@ -43,6 +45,7 @@ void ktest_pre_mt(void (*p)(uint32_t, uint32_t)) {
     pmm_test();
     vmm_test();
     heap_test();
+    initramfs_validate();
 }
 
 void pre_emption_test() {
