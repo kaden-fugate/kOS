@@ -30,7 +30,7 @@ void kernel_main(uint32_t info_ptr, uint32_t magic) {
     vmm_init();
     heap_init();
     framebuffer_init(info_ptr);
-
+    initramfs_list();
     console_init(FB_COLOR_BLACK);
     char c = '!';
     int num_d = -67;
