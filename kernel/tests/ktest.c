@@ -6,7 +6,10 @@
 
 #include "fs/initramfs.h"
 
+#include "kernel/elf.h"
 #include "kernel/task.h"
+
+#include "kutil/consts.h"
 
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -63,4 +66,19 @@ void pre_emption_test() {
 
 void ktest_post_mt() {
     run_user_mode_test();
+}
+
+void ktest_elf() {
+    int            rc   = OK;
+    const uint8_t *data = NULL;
+    uint64_t       size = 0;
+
+    initramfs_list();
+    rc = initramfs_find("./bin/hello", &data, &size);
+    if (rc != OK) {
+        serial_print("[ktest_elf] initramfs_find failed.\n");
+        return;
+    }
+    
+    elf_validate(data, size);
 }

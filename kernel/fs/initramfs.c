@@ -6,13 +6,12 @@
 
 #define CPIO_HEADER_SIZE 110
 
-#define STOP     1
-#define CONTINUE 0
-#define ERROR   -1
+#define STOP     0
+#define CONTINUE -1
 typedef struct __attribute__((packed)) {
-    char magic[6];  // magic number (070701)
+    char magic[6];    // magic number (070701)
     char ino[8];
-    char mode[8];   // file type + permissions
+    char mode[8];     // file type + permissions
     char uid[8];
     char gid[8];
     char nlink[8];
@@ -225,12 +224,12 @@ uint64_t initramfs_size() {
 int initramfs_validate() {
     if (archive_base == NULL) {
         serial_print("[initramfs_validate]: archive_base NULL!\n");
-        return -1;
+        return ERROR;
     }
     else if (initramfs_size() < 110) {
         serial_printf("[initramfs_validate]: initramfs size < 110! (%u)\n", 
             initramfs_size());
-        return -1;
+        return ERROR;
     }
 
     char first_6[7] = {0};
@@ -239,13 +238,13 @@ int initramfs_validate() {
     if (memcmp(first_6, "070701", 6) != 0) {
         serial_printf("[initramfs_validate]: first 6 bytes are not 070701! (%s)\n", 
             first_6);
-        return -1;
+        return ERROR;
     }
 
     serial_printf("[initramfs_validate]: archive base=[%x], size=[%u], "
         "first 6 bytes=[%s].\n", archive_base, initramfs_size(), first_6);
 
-    return 0;
+    return OK;
 }
 
 int initramfs_list() {

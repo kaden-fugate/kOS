@@ -1,10 +1,21 @@
-#ifndef MM_DEF_H
-#define MM_DEF_H
+#ifndef CONSTS_H
+#define CONSTS_H
 
-#include <stdint.h>
 #include "kernel/layout.h"
+#include <stdint.h>
 
 #define PAGE_SIZE 4096ULL
+
+#define OK    0
+#define ERROR 1
+
+#define true 1
+#define TRUE 1
+#define false 0
+#define FALSE 0
+
+#define NULL ((void*)0x0)
+
 #define MAX_ORDER 10
 
 #define PHYS_TO_VIRT(phys) \
@@ -31,5 +42,14 @@
 #define PTE_PS        (1ULL << 7)
 #define PTE_NX        (1ULL << 63)
 #define PTE_ADDR_MASK (0x000FFFFFFFFFF000ULL)
+
+static inline void outb(uint16_t port, uint8_t val) {
+    asm volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+static inline uint8_t inb(uint16_t port) {
+    uint8_t ret;
+    asm volatile("inb %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
 
 #endif

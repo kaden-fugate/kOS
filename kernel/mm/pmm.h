@@ -1,7 +1,7 @@
 #ifndef PMM_H
 #define PMM_H
 
-#include "mm/def.h"
+#include "kutil/consts.h"
 
 /* ------------------------------------------------------------------------- *\
 |                                                                             |

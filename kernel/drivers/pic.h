@@ -1,7 +1,7 @@
 #ifndef PIC_H
 #define PIC_H
 
-#include "drivers/def.h"
+#include "kutil/consts.h"
 
 #define M_CMD_PT 0x20 // master command port
 #define M_DAT_PT 0x21 // master data port

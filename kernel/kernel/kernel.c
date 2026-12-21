@@ -62,6 +62,7 @@ void kernel_main(uint32_t info_ptr, uint32_t magic) {
     serial_print("[syscall_test] returned to ring 0\n");
 
     ktest_post_mt();
+    ktest_elf();
 
     for (;;) asm volatile("hlt");
 }

@@ -3,14 +3,10 @@
 #include "drivers/serial.h"
 #include "kernel/task.h"
 #include "kernel/user_mode.h"
-#include "mm/def.h"
+#include "kutil/consts.h"
+#include "kutil/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
-#include "kutil/string.h"
-
-#define USER_CODE_BASE 0x0000000040000000ULL
-#define USER_DATA_BASE 0x0000000050000000ULL
-#define USER_STACK_TOP 0x0000000070000000ULL
 
 extern const uint8_t user_test_begin[];
 extern const uint8_t user_test_end[];

@@ -1,7 +1,7 @@
 #ifndef INITRAMFS_H
 #define INITRAMFS_H
 
-#include "mm/def.h"
+#include "kutil/consts.h"
 
 int initramfs_init(uint32_t);
 uint64_t initramfs_phys_start();

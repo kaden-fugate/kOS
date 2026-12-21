@@ -4,8 +4,8 @@
 #include "drivers/serial.h"
 #include "kernel/cpu.h"
 #include "kernel/task.h"
+#include "kutil/consts.h"
 #include "mm/pmm.h"
-#include "mm/def.h"
 #include "tss_test.h"
 
 #define PS_ITERS   0xFFFFF
