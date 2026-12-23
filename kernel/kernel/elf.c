@@ -62,64 +62,6 @@ typedef struct {
 #define WF_BIT  2
 #define RF_BIT  4
 
-// error codes
-// elf header validation header error codes
-enum elf_error {
-    // general parsing / caller errors.
-    ELF_ERR_INVALID_ARG            = 100,
-    ELF_ERR_IMAGE_TOO_SMALL        = 101,
-
-    // ELF64 main-header errors. */
-    ELF_ERR_EHDR_SIZE              = 110,
-    ELF_ERR_IDENT_MAGIC            = 111,
-    ELF_ERR_IDENT_CLASS            = 112,
-    ELF_ERR_IDENT_DATA             = 113,
-    ELF_ERR_IDENT_VERSION          = 114,
-    ELF_ERR_IDENT_OSABI            = 115,
-    ELF_ERR_IDENT_ABI_VERSION      = 116,
-    ELF_ERR_IDENT_PADDING          = 117,
-    ELF_ERR_EHDR_TYPE              = 118,
-    ELF_ERR_EHDR_MACHINE           = 119,
-    ELF_ERR_EHDR_VERSION           = 120,
-
-    // program-header table errors.
-    ELF_ERR_PHDR_ENTRY_SIZE        = 130,
-    ELF_ERR_PHDR_TABLE_RANGE       = 131,
-
-    // PT_LOAD segment errors.
-    ELF_ERR_SEG_FILE_SIZE          = 140,
-    ELF_ERR_SEG_FILE_RANGE         = 141,
-    ELF_ERR_SEG_EMPTY              = 142,
-    ELF_ERR_SEG_VADDR_LOW          = 143,
-    ELF_ERR_SEG_VADDR_RANGE        = 144,
-    ELF_ERR_SEG_PAGE_OFFSET        = 145,
-    ELF_ERR_SEG_WX                 = 146,
-    ELF_ERR_SEG_OVERLAP            = 147,
-    ELF_ERR_SEG_PAGE_OVERLAP       = 148,
-
-    // program validation errors.
-    ELF_ERR_NO_LOAD_SEGMENT        = 150,
-    ELF_ERR_ENTRY_NOT_EXEC         = 151,
-
-    /* Address-space creation. */
-    ELF_ERR_SPAWN_PML4_ALLOC       = 200,
-
-    /* PT_LOAD page allocation / mapping. */
-    ELF_ERR_SPAWN_SEG_PAGE_ALLOC   = 210,
-    ELF_ERR_SPAWN_SEG_MAP          = 211,
-    ELF_ERR_SPAWN_TOO_MANY_PAGES   = 212,
-
-    /* User stack creation. */
-    ELF_ERR_SPAWN_STACK_PAGE_ALLOC = 220,
-    ELF_ERR_SPAWN_STACK_MAP        = 221,
-
-    /* Scheduler task creation. */
-    ELF_ERR_SPAWN_TASK_ALLOC       = 230,
-
-    /* Internal cleanup / bookkeeping. */
-    ELF_ERR_SPAWN_CLEANUP          = 240
-};
-
 typedef struct {
     uint8_t  e_ident[16];
     uint16_t e_type;
@@ -618,4 +560,79 @@ int elf_read(const uint8_t *img, uint64_t img_size) {
     elf_read_pheaders(view.program_headers, view.program_count);
 
     return OK;
+}
+
+const char *elf_error_desc(int err) {
+    switch (err) {
+        case ELF_ERR_INVALID_ARG:
+            return "Invalid argument.";
+        case ELF_ERR_IMAGE_TOO_SMALL:
+            return "Image is too small for an ELF header.";
+        case ELF_ERR_EHDR_SIZE:
+            return "ELF header reported an unexpected header size.";
+        case ELF_ERR_IDENT_MAGIC:
+            return "Image does not contain the magic ELF header bytes.";
+        case ELF_ERR_IDENT_CLASS:
+            return "The image is not an ELF64 file.";
+        case ELF_ERR_IDENT_DATA:
+            return "The image does not use little endian encoding.";
+        case ELF_ERR_IDENT_VERSION:
+            return "The ELF identification version is not supported.";
+        case ELF_ERR_IDENT_OSABI:
+            return "The ELF OS/ABI is unsupported by this loader.";
+        case ELF_ERR_IDENT_ABI_VERSION:
+            return "The ELF ABI version is unsupported by this loader.";
+        case ELF_ERR_IDENT_PADDING:
+            return "The padding contains non-zero bytes.";
+        case ELF_ERR_EHDR_TYPE:
+            return "The ELF header type is not supported.";
+        case ELF_ERR_EHDR_MACHINE:
+            return "The ELF is not build for x86_64.";
+        case ELF_ERR_EHDR_VERSION:
+            return "The ELF header version is unsupported.";
+        case ELF_ERR_PHDR_ENTRY_SIZE:
+            return "A program-header as an unexpected size.";
+        case ELF_ERR_PHDR_TABLE_RANGE:
+            return "The program-header table range extends outside the ELF image.";
+        case ELF_ERR_SEG_FILE_SIZE:
+            return "A loadable segment's file size exceeds its file size.";
+        case ELF_ERR_SEG_FILE_RANGE:
+            return "A loadable segments file data extends outside the ELF image.";
+        case ELF_ERR_SEG_EMPTY:
+            return "A loadable segment has zero memory size which is unsupported.";
+        case ELF_ERR_SEG_VADDR_LOW:
+            return "A segment starts below the lowest allowed user virtual address.";
+        case ELF_ERR_SEG_VADDR_RANGE:
+            return "A segment extends beyond the allowed program region or overlaps the stack memory.";
+        case ELF_ERR_SEG_PAGE_OFFSET:
+            return "A segment's file offset and virtual address have different offsets within their respective pages.";
+        case ELF_ERR_SEG_WX:
+            return "A segment is both writable and executable.";
+        case ELF_ERR_SEG_OVERLAP:
+            return "Two segments overlap in their virtual byte ranges.";
+        case ELF_ERR_SEG_PAGE_OVERLAP:
+            return "Two segments occupy at least one of the same virtual pages.";
+        case ELF_ERR_NO_LOAD_SEGMENT:
+            return "The image contains no PT_LOAD segment.";
+        case ELF_ERR_ENTRY_NOT_EXEC:
+            return "The entry point is not within an executable PT_LOAD segment.";
+        case ELF_ERR_SPAWN_PML4_ALLOC:
+            return "Could not allocate new processes top level page table.";
+        case ELF_ERR_SPAWN_SEG_PAGE_ALLOC:
+            return "Could not allocate a physical page for a loadable segment.";
+        case ELF_ERR_SPAWN_SEG_MAP:
+            return "Could not map a segment page into the process's address space.";
+        case ELF_ERR_SPAWN_TOO_MANY_PAGES:
+            return "Loading the segment and the stack would exceed the loaders page record capacity.";
+        case ELF_ERR_SPAWN_STACK_PAGE_ALLOC:
+            return "Could not allocated a physical page for the stack.";
+        case ELF_ERR_SPAWN_STACK_MAP:
+            return "Could not map a stack page into the process's address space.";
+        case ELF_ERR_SPAWN_TASK_ALLOC:
+            return "Could not create the scheduler task for the process.";
+        case ELF_ERR_SPAWN_CLEANUP:
+            return "An internal loader bookkeeping error occurred while locating a mapped page.";
+        default:
+            return "Unknown error code.";
+    }
 }
