@@ -1,7 +1,8 @@
 kernel/out
 kernel/isodir
 kernel/kos.iso
-kernel/.DS_Store
 kernel/rootfs/bin
 
 user/out
+
+*.DS_Store
