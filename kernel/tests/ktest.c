@@ -4,7 +4,12 @@
 #include "drivers/pic.h"
 #include "drivers/pit.h"
 
+#include "fs/initramfs.h"
+
+#include "kernel/elf.h"
 #include "kernel/task.h"
+
+#include "kutil/consts.h"
 
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -43,6 +48,7 @@ void ktest_pre_mt(void (*p)(uint32_t, uint32_t)) {
     pmm_test();
     vmm_test();
     heap_test();
+    initramfs_validate();
 }
 
 void pre_emption_test() {
@@ -60,4 +66,32 @@ void pre_emption_test() {
 
 void ktest_post_mt() {
     run_user_mode_test();
+}
+
+void ktest_elf() {
+    int            rc   = OK;
+    const uint8_t *data = NULL;
+    uint64_t       size = 0;
+
+    initramfs_list();
+    rc = initramfs_find("./bin/hello", &data, &size);
+    if (rc != OK) {
+        serial_print("[ktest_elf] initramfs_find failed.\n");
+        return;
+    }
+    
+    elf_validate(data, size);
+    elf_read(data, size);
+
+    task *hello = NULL;
+    rc = elf_spawn(data, size, &hello);
+    if (rc != OK) {
+        serial_printf("[elf_spawn] failed: %d\n", rc);
+        return;
+    }
+
+    task_join(hello);
+    task_reap(hello);
+
+    serial_printf("[ktest_elf] hello exited and was reaped.\n");
 }

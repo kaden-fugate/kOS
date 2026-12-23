@@ -36,8 +36,8 @@ header_start:
     dw 5    ; framebuffer header-tag type
     dw 0    ; flags: optional
     dd 20   ; tag size, including this header
-    dd 1024 ; requested width
-    dd 768  ; requested height
+    dd 1920 ; requested width
+    dd 1200 ; requested height
     dd 32   ; bits per pixel
 
     align 8, db 0

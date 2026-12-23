@@ -1,7 +1,7 @@
 #ifndef VMM_H
 #define VMM_H
 
-#include "mm/def.h"
+#include "kutil/consts.h"
 
 void     vmm_init();
 void     vmm_map(uint64_t*, uint64_t, uint64_t, uint64_t);

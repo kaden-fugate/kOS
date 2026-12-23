@@ -173,6 +173,7 @@ void idt_common_handler(struct interrupt_frame *frame) {
         return;
     }
     else if (frame->vector == SYSCALL_VEC) {
+        serial_printf("[idt_common_handler] received syscall %d\n", frame->vector);
         frame->rax = syscall_dispatch(frame);
         return;
     }

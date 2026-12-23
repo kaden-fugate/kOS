@@ -3,14 +3,10 @@
 #include "drivers/serial.h"
 #include "kernel/task.h"
 #include "kernel/user_mode.h"
-#include "mm/def.h"
+#include "kutil/consts.h"
+#include "kutil/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
-#include "kutil/string.h"
-
-#define USER_CODE_BASE 0x0000000040000000ULL
-#define USER_DATA_BASE 0x0000000050000000ULL
-#define USER_STACK_TOP 0x0000000070000000ULL
 
 extern const uint8_t user_test_begin[];
 extern const uint8_t user_test_end[];
@@ -80,8 +76,8 @@ void run_user_mode_test() {
         PTE_USER | PTE_WRITEABLE);
     vmm_map(b_pml4, USER_DATA_BASE, b_data_phys, PTE_USER | PTE_WRITEABLE);
 
-    struct task *at = task_create(user_task);
-    struct task *bt = task_create(user_task);
+    task *at = task_create(user_task);
+    task *bt = task_create(user_task);
     if (!at) {
         serial_print("[user_test] task creation failed\n");
         return;
