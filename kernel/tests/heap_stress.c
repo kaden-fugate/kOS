@@ -29,8 +29,8 @@ void stress_task() {
 }
 
 void run_heap_test() {
-    struct task *heap_test_a = task_create(stress_task);
-    struct task *heap_test_b = task_create(stress_task);
+    task *heap_test_a = task_create(stress_task);
+    task *heap_test_b = task_create(stress_task);
 
     task_add(heap_test_a);
     task_add(heap_test_b);

@@ -27,6 +27,11 @@ void serial_print(const char *s) {
 }
 
 void serial_print_uint(uint64_t num, int base) {
+    if (num == 0) {
+        serial_putc('0');
+        return;
+    }
+
     char s[256] = {0};
     const char chars[16] = "0123456789ABCDEF";
     uint16_t i = 0;

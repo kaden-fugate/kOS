@@ -74,8 +74,8 @@ void vt_b() {asm volatile("sti"); tss_test(current); vt_worker(1);}
 
 void run_vmm_test() {
     serial_print("[vmm_stress]: start\n");
-    struct task *vmm_test_a = task_create(vt_a);
-    struct task *vmm_test_b = task_create(vt_b);
+    task *vmm_test_a = task_create(vt_a);
+    task *vmm_test_b = task_create(vt_b);
     uint64_t before = pmm_free_bytes();
 
     task_add(vmm_test_a);

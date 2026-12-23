@@ -1,7 +1,7 @@
 #ifndef HEAP_H
 #define HEAP_H
 
-#include "mm/def.h"
+#include "kutil/consts.h"
 
 #define MIN_SPLIT_SZ 16
 

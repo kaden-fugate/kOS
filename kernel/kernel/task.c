@@ -1,24 +1,31 @@
 #include "task.h"
 #include "cpu.h"
 #include "tss.h"
+
 #include "drivers/serial.h"
-#include "mm/def.h"
+#include "kernel/user_mode.h"
+#include "kutil/consts.h"
 #include "mm/heap.h"
+#include "mm/pmm.h"
 #include "mm/vmm.h"
 
-struct task boot_task;
-struct task *current;
-struct task *task_b;
+task boot_task;
+task *current;
+task *task_b;
 
 extern void switch_context(uint64_t*, uint64_t);
 extern uint8_t kernel_stack_top[];
 
-struct task *task_create(void (*entry)(void)) {
-    struct task *t = kmalloc(sizeof(struct task));
-    if (!t) return NULL;
+task *task_create(void (*entry)(void)) {
+    task *t = kmalloc(sizeof(task));
+    if (!t)
+        return NULL;
 
-    t->stk_base    = kmalloc(TASK_STACK_SIZE);
-    if (!t->stk_base) { kfree(t); return NULL; }
+    t->stk_base = kmalloc(TASK_STACK_SIZE);
+    if (!t->stk_base) { 
+        kfree(t); 
+        return NULL; 
+    }
 
     uint64_t top  = (uint64_t)(t->stk_base + TASK_STACK_SIZE) & ~0xFULL;
     t->kstack_top = top;
@@ -37,15 +44,19 @@ struct task *task_create(void (*entry)(void)) {
     t->next  = NULL;
     t->state = TASK_READY;
 
-    t->pml4 = k_pml4;
-    t->pml4_phys = boot_task.pml4_phys;
+    t->pml4                 = k_pml4;
+    t->pml4_phys            = boot_task.pml4_phys;
+    t->user_rip             = 0;
+    t->user_rsp             = 0;
+    t->owns_user_addr_space = false;
+    t->user_page_count      = 0;
 
     return t;
 }
 
 void schedule() {
-    struct task *prev = current;
-    struct task *next = prev->next;
+    task *prev = current;
+    task *next = prev->next;
 
     if (!next || next == prev) 
         return;
@@ -72,18 +83,19 @@ void task_init() {
     serial_printf("boot kstack_top=%x\n", boot_task.kstack_top);
 }
 
-void task_add(struct task *t) {
+void task_add(task *t) {
     uint64_t f = irq_save();
     t->next = current->next;
     current->next = t;
     irq_restore(f);
 }
 
-static struct task *task_remove(struct task *t) {
-    struct task *prev = t;
-    while (prev->next != t) prev = prev->next;
+static task *task_remove(task *t) {
+    task *prev = t;
+    while (prev->next != t) 
+        prev = prev->next;
 
-    struct task *next = t->next;
+    task *next = t->next;
     prev->next = next;
     t->next = NULL;
 
@@ -94,8 +106,8 @@ __attribute__((noreturn))
 void task_exit() {
     irq_save();
 
-    struct task *dead = current;
-    struct task *next = task_remove(dead);
+    task *dead = current;
+    task *next = task_remove(dead);
 
     dead->state = TASK_DEAD;
     current = next;
@@ -104,14 +116,38 @@ void task_exit() {
     tss_set_rsp0(next->kstack_top);
     switch_context(&dead->rsp, next->rsp);
 
-    for (;;) asm volatile("cli; hlt");
+    for (;;) { 
+        asm volatile("cli");
+        asm volatile("hlt");
+    }
 }
 
-void task_join(struct task *t) {
-    while(t->state != TASK_DEAD) asm volatile("hlt");
+void task_join(task *t) {
+    while(t->state != TASK_DEAD) 
+        asm volatile("hlt");
 }
 
-void task_reap(struct task *t) {
+void task_reap(task *t) {
+    if (t == NULL || t == &boot_task)
+        return;
+
+    if (t->owns_user_addr_space) {
+        for (uint16_t i = 0; i < t->user_page_count; i++) {
+            vmm_unmap(t->pml4, t->user_pages[i].virt);
+            pmm_free(t->user_pages[i].phys, 0);
+        }
+
+        pmm_free(t->pml4_phys, 0);
+    }
+
     kfree(t->stk_base);
     kfree(t);
+}
+
+__attribute__((noreturn))
+void user_task_entry(void) {
+    enter_user(current->user_rip, current->user_rsp);
+
+    /* enter_user should never return. */
+    __builtin_unreachable();
 }

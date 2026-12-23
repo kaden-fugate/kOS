@@ -1,7 +1,7 @@
 #ifndef PMM_H
 #define PMM_H
 
-#include "mm/def.h"
+#include "kutil/consts.h"
 
 /* ------------------------------------------------------------------------- *\
 |                                                                             |
@@ -47,22 +47,7 @@ void pmm_free(uint64_t, uint64_t);
 uint64_t pmm_free_bytes();
 uint64_t pmm_check();
 void pmm_test();
-
-/* ------------------------------------------------------------------------- *\
-|                                                                             |
-| struct name: mb_tag                                                         |
-| description: mirrors the exact layout for a multiboot2 tag. these tags will |
-|              tell us the type of multiboot flag we're looking at (0 =       |
-|              terminator [stop], 6 = usable memory [we like this], anything  |
-|              else is currently unused).                                     |
-| layout:                                                                     |
-|   bits 00-31: type of tag                                                   |
-|   bits 32-63: size of the given tag (used to skip to next tag)              |
-\* ------------------------------------------------------------------------- */
-struct mb_tag {
-    uint32_t type;
-    uint32_t size;
-};
+int pmm_reserve_range(uint64_t, uint64_t);
 
 /* ------------------------------------------------------------------------- *\
 |                                                                             |

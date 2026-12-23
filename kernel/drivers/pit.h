@@ -1,7 +1,7 @@
 #ifndef PIT_H
 #define PIT_H
 
-#include "drivers/def.h"
+#include "kutil/consts.h"
 
 #define PIT_BASE_FREQ 1193182
 

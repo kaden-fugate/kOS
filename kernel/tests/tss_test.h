@@ -3,6 +3,6 @@
 
 #include "kernel/task.h"
 
-void tss_test(struct task *);
+void tss_test(task *);
 
 #endif
