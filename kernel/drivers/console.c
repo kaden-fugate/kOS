@@ -201,7 +201,6 @@ void console_printf(const char *frmt, ...) {
 
 void console_write(const char *frmt, uint16_t n) {
     uint64_t f = irq_save();
-
     for (uint16_t i = 0; i < n; i++) console_putc(frmt[i]);
 
     irq_restore(f);

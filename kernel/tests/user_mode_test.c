@@ -76,8 +76,8 @@ void run_user_mode_test() {
         PTE_USER | PTE_WRITEABLE);
     vmm_map(b_pml4, USER_DATA_BASE, b_data_phys, PTE_USER | PTE_WRITEABLE);
 
-    struct task *at = task_create(user_task);
-    struct task *bt = task_create(user_task);
+    task *at = task_create(user_task);
+    task *bt = task_create(user_task);
     if (!at) {
         serial_print("[user_test] task creation failed\n");
         return;

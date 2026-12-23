@@ -439,9 +439,9 @@ uint64_t pmm_alloc_locked(uint64_t order) {
 }
 
 uint64_t pmm_alloc(uint64_t order) {
-    if (order > MAX_ORDER) return 0x0;
+    if (order > MAX_ORDER) return 0;
 
-    uint64_t f = irq_save();
+    uint64_t f    = irq_save();
     uint64_t addr = pmm_alloc_locked(order);
     irq_restore(f);
 

@@ -139,7 +139,8 @@ void vmm_unmap(uint64_t *pml4, uint64_t virt) {
 
 uint64_t vmm_alloc(uint64_t *pml4, uint64_t virt, uint8_t order, uint64_t flags) {
     uint64_t phys = pmm_alloc(order);
-    if (!phys) return 0x0;
+    if (phys == 0) 
+        return 0;
 
     uint64_t n_pages = 1ULL << order;
     for (uint64_t i = 0; i < n_pages; i++) {
@@ -210,7 +211,7 @@ void vmm_test() {
 
 int vmm_create_user_pml4(uint64_t **pml4_out, uint64_t *pml4_phys_out) {
     uint64_t phys = pmm_alloc(0);
-    if (!phys) return -1;
+    if (!phys) return ERROR;
 
     uint64_t *pml4 = PHYS_TO_VIRT(phys);
     memset(pml4, 0, PAGE_SIZE);
@@ -221,5 +222,5 @@ int vmm_create_user_pml4(uint64_t **pml4_out, uint64_t *pml4_phys_out) {
     *pml4_out      = pml4;
     *pml4_phys_out = phys;
 
-    return 0;
+    return OK;
 }

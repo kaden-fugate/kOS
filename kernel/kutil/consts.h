@@ -27,8 +27,6 @@
 #define KERNEL_VIRT_TO_PHYS(virt) \
     ((uint64_t)(virt) - KERNEL_VMA)
 
-#define NULL ((void*)0x0)
-
 // virt addr -> page table level macros
 #define PML4_IDX(addr) (((addr) >> 39) & 0x1FF)
 #define PDPT_IDX(addr) (((addr) >> 30) & 0x1FF)
@@ -46,10 +44,19 @@
 static inline void outb(uint16_t port, uint8_t val) {
     asm volatile("outb %0, %1" : : "a"(val), "Nd"(port));
 }
+
 static inline uint8_t inb(uint16_t port) {
     uint8_t ret;
     asm volatile("inb %1, %0" : "=a"(ret) : "Nd"(port));
     return ret;
+}
+
+static uint64_t align_to_page(uint64_t size) {
+    return (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+}
+
+static uint64_t page_floor(uint64_t addr) {
+    return addr & ~(PAGE_SIZE - 1);
 }
 
 #endif

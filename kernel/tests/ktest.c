@@ -81,4 +81,17 @@ void ktest_elf() {
     }
     
     elf_validate(data, size);
+    elf_read(data, size);
+
+    task *hello = NULL;
+    rc = elf_spawn(data, size, &hello);
+    if (rc != OK) {
+        serial_printf("[elf_spawn] failed: %d\n", rc);
+        return;
+    }
+
+    task_join(hello);
+    task_reap(hello);
+
+    serial_printf("[ktest_elf] hello exited and was reaped.\n");
 }

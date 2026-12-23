@@ -118,8 +118,8 @@ void pmm_stress_b() { asm volatile("sti"); tss_test(current); pmm_stress(0x80); 
 
 void run_pmm_test() {
     serial_print("[pmm_stress]: start\n");
-    struct task *pmm_test_a = task_create(pmm_stress_a);
-    struct task *pmm_test_b = task_create(pmm_stress_b);
+    task *pmm_test_a = task_create(pmm_stress_a);
+    task *pmm_test_b = task_create(pmm_stress_b);
 
     uint64_t before = pmm_free_bytes();
 

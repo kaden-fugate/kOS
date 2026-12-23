@@ -10,9 +10,12 @@
 
 #include "kernel/gdt.h"
 #include "kernel/idt.h"
+#include "kernel/multiboot.h"
 #include "kernel/syscall.h"
 #include "kernel/task.h"
 #include "kernel/tss.h"
+
+#include "kutil/consts.h"
 
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -25,6 +28,8 @@ void kernel_main(uint32_t info_ptr, uint32_t magic) {
     gdt_init();
     idt_init();
     initramfs_init(info_ptr);
+    struct mb2_info *info = PHYS_TO_VIRT(info_ptr);
+    pmm_reserve_range(info_ptr, (uint64_t)info_ptr + info->total_size);
     pmm_reserve_range(initramfs_phys_start(), initramfs_phys_end());
     pmm_init(info_ptr);
     vmm_init();

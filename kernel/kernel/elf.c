@@ -5,8 +5,17 @@
 #include "kutil/consts.h"
 #include "kutil/string.h"
 
+#include "mm/pmm.h"
+#include "mm/vmm.h"
+
 #define ELF64_HEADER_SIZE         64
 #define ELF64_PROGRAM_HEADER_SIZE 56
+#define ELF_MAX_MAPPED_PAGES      TASK_MAX_USER_PAGES
+
+typedef struct {
+    uint64_t phys;
+    uint64_t virt;
+} mapped_page;
 
 // ELF identification
 /* ----------------------------------------------------------------------- *\
@@ -57,39 +66,58 @@
 // elf header validation header error codes
 enum elf_error {
     // general parsing / caller errors.
-    ELF_ERR_INVALID_ARG          = 100,
-    ELF_ERR_IMAGE_TOO_SMALL      = 101,
+    ELF_ERR_INVALID_ARG            = 100,
+    ELF_ERR_IMAGE_TOO_SMALL        = 101,
 
     // ELF64 main-header errors. */
-    ELF_ERR_EHDR_SIZE            = 110,
-    ELF_ERR_IDENT_MAGIC          = 111,
-    ELF_ERR_IDENT_CLASS          = 112,
-    ELF_ERR_IDENT_DATA           = 113,
-    ELF_ERR_IDENT_VERSION        = 114,
-    ELF_ERR_IDENT_OSABI          = 115,
-    ELF_ERR_IDENT_ABI_VERSION    = 116,
-    ELF_ERR_IDENT_PADDING        = 117,
-    ELF_ERR_EHDR_TYPE            = 118,
-    ELF_ERR_EHDR_MACHINE         = 119,
-    ELF_ERR_EHDR_VERSION         = 120,
+    ELF_ERR_EHDR_SIZE              = 110,
+    ELF_ERR_IDENT_MAGIC            = 111,
+    ELF_ERR_IDENT_CLASS            = 112,
+    ELF_ERR_IDENT_DATA             = 113,
+    ELF_ERR_IDENT_VERSION          = 114,
+    ELF_ERR_IDENT_OSABI            = 115,
+    ELF_ERR_IDENT_ABI_VERSION      = 116,
+    ELF_ERR_IDENT_PADDING          = 117,
+    ELF_ERR_EHDR_TYPE              = 118,
+    ELF_ERR_EHDR_MACHINE           = 119,
+    ELF_ERR_EHDR_VERSION           = 120,
 
     // program-header table errors.
-    ELF_ERR_PHDR_ENTRY_SIZE      = 130,
-    ELF_ERR_PHDR_TABLE_RANGE     = 131,
+    ELF_ERR_PHDR_ENTRY_SIZE        = 130,
+    ELF_ERR_PHDR_TABLE_RANGE       = 131,
 
     // PT_LOAD segment errors.
-    ELF_ERR_SEG_FILE_SIZE        = 140,
-    ELF_ERR_SEG_FILE_RANGE       = 141,
-    ELF_ERR_SEG_EMPTY            = 142,
-    ELF_ERR_SEG_VADDR_LOW        = 143,
-    ELF_ERR_SEG_VADDR_RANGE      = 144,
-    ELF_ERR_SEG_PAGE_OFFSET      = 145,
-    ELF_ERR_SEG_WX               = 146,
-    ELF_ERR_SEG_OVERLAP          = 147,
+    ELF_ERR_SEG_FILE_SIZE          = 140,
+    ELF_ERR_SEG_FILE_RANGE         = 141,
+    ELF_ERR_SEG_EMPTY              = 142,
+    ELF_ERR_SEG_VADDR_LOW          = 143,
+    ELF_ERR_SEG_VADDR_RANGE        = 144,
+    ELF_ERR_SEG_PAGE_OFFSET        = 145,
+    ELF_ERR_SEG_WX                 = 146,
+    ELF_ERR_SEG_OVERLAP            = 147,
+    ELF_ERR_SEG_PAGE_OVERLAP       = 148,
 
     // program validation errors.
-    ELF_ERR_NO_LOAD_SEGMENT      = 150,
-    ELF_ERR_ENTRY_NOT_EXEC       = 151,
+    ELF_ERR_NO_LOAD_SEGMENT        = 150,
+    ELF_ERR_ENTRY_NOT_EXEC         = 151,
+
+    /* Address-space creation. */
+    ELF_ERR_SPAWN_PML4_ALLOC       = 200,
+
+    /* PT_LOAD page allocation / mapping. */
+    ELF_ERR_SPAWN_SEG_PAGE_ALLOC   = 210,
+    ELF_ERR_SPAWN_SEG_MAP          = 211,
+    ELF_ERR_SPAWN_TOO_MANY_PAGES   = 212,
+
+    /* User stack creation. */
+    ELF_ERR_SPAWN_STACK_PAGE_ALLOC = 220,
+    ELF_ERR_SPAWN_STACK_MAP        = 221,
+
+    /* Scheduler task creation. */
+    ELF_ERR_SPAWN_TASK_ALLOC       = 230,
+
+    /* Internal cleanup / bookkeeping. */
+    ELF_ERR_SPAWN_CLEANUP          = 240
 };
 
 typedef struct {
@@ -127,6 +155,7 @@ typedef struct {
 } elf_view;
 
 static void elf_read_header(const elf64_ehdr *header) {
+    if (header == NULL) return;
     serial_print("ELF Header:\n   Magic: ");
 
     for (size_t i = 0; i < EI_NIDENT; i++) serial_printf("%x ", header->e_ident[i]);
@@ -185,6 +214,29 @@ static void elf_read_header(const elf64_ehdr *header) {
     );
 }
 
+
+static void elf_read_pheaders(const elf64_phdr *headers, uint16_t program_count) {
+    if (headers == NULL) return;
+    for (uint16_t i = 0; i < program_count; i++) {
+        const elf64_phdr *header = &headers[i];
+        serial_printf(
+            "Program Header [%x]:\n"
+            "   Type:             %u\n"
+            "   Flags:            %x\n"
+            "   Offset:           %x\n"
+            "   Virtual Address:  %x\n"
+            "   Physical Address: %x\n"
+            "   File Size:        %u\n"
+            "   Memory Size:      %u\n"
+            "   Align:            %u\n\n",
+            header,
+            header->p_type,  header->p_flags,  header->p_offset, header->p_vaddr, 
+            header->p_paddr, header->p_filesz, header->p_memsz,  header->p_align
+        );
+    }
+}
+
+// validate elf header
 static int elf_validate_eheader(const elf64_ehdr *header) {
     if (header == NULL)
         return ELF_ERR_INVALID_ARG;
@@ -228,6 +280,7 @@ static int elf_validate_eheader(const elf64_ehdr *header) {
     return OK;
 }
 
+// validate program headers
 static int elf_validate_pheader(const uint8_t *img, uint64_t img_size, 
     const elf64_ehdr *elf_header) 
 {
@@ -250,21 +303,6 @@ static int elf_validate_pheader(const uint8_t *img, uint64_t img_size,
 
     for (uint16_t i = 0; i < phnum; i++) {
         const elf64_phdr *segment = program_headers + i;
-        
-        serial_printf(
-            "[prog_header] img:   %x\n"
-            "              phoff: %x\n"
-            "              entry: %x\n"
-            "              vaddr: %x\n"
-            "              memsz: %x\n"
-            "              flags: x=[%d], w=[%d], r=[%d]\n"
-            "              start: %x\n"
-            "              type:  %u\n\n", 
-            img, phoff, elf_header->e_entry, segment->p_vaddr, segment->p_memsz, 
-            segment->p_flags & (1UL), segment->p_flags & (2UL) ? 1 : 0,
-            segment->p_flags & (4UL) ? 1 : 0,
-            segment, segment->p_type
-        );
         
         uint32_t type = segment->p_type;
         if (type != PT_LOAD)
@@ -301,8 +339,8 @@ static int elf_validate_pheader(const uint8_t *img, uint64_t img_size,
         if ((offset & (PAGE_SIZE - 1)) != (vaddr & (PAGE_SIZE - 1)))
             return ELF_ERR_SEG_PAGE_OFFSET;
         
-        uint8_t executable = (segment->p_flags & XF_BIT) != 0;
-        uint8_t writeable  = (segment->p_flags & WF_BIT) != 0;
+        uint8_t executable = (flags & XF_BIT) != 0;
+        uint8_t writeable  = (flags & WF_BIT) != 0;
 
         // executable + writeable not allowed
         if (executable && writeable)
@@ -334,8 +372,10 @@ static int elf_validate_pheader(const uint8_t *img, uint64_t img_size,
     return OK;
 }
 
+// parse an elf file into an elf_view struct with a ptr to the elf header, program header
+// array, and count of program headers
 static int elf_parse(const uint8_t *img, uint64_t img_size, elf_view *view_out) {
-    if (img == NULL || view_out == NULL)
+    if (img == NULL)
         return ELF_ERR_INVALID_ARG;
     else if (img_size < ELF64_HEADER_SIZE)
         return ELF_ERR_IMAGE_TOO_SMALL;
@@ -353,16 +393,229 @@ static int elf_parse(const uint8_t *img, uint64_t img_size, elf_view *view_out) 
         return rc;
     }
 
-    elf_read_header(eheader);
-
-    view_out->header          = eheader;
-    view_out->program_headers = (const elf64_phdr *)(img + eheader->e_phoff);
-    view_out->program_count   = eheader->e_phnum;
+    if (view_out != NULL) {
+        view_out->header          = eheader;
+        view_out->program_headers = (const elf64_phdr *)(img + eheader->e_phoff);
+        view_out->program_count   = eheader->e_phnum;
+    }
     
     return OK;
 }
 
+// create page table entry flags for the given segment
+static uint64_t elf_segment_pte_flags(uint32_t elf_flags) {
+    uint64_t pte_flags = PTE_USER;
+
+    if (elf_flags & WF_BIT)
+        pte_flags |= PTE_WRITEABLE;
+    
+    if (!(elf_flags & XF_BIT))
+        pte_flags |= PTE_NX;
+    
+    return pte_flags;
+}
+
+// unmap all pages allocated for this call to elf_spawn
+static void elf_free(uint64_t *pml4, uint64_t pml4_phys, mapped_page *mapped, 
+    uint16_t mapped_cnt) 
+{
+    for (uint16_t i = 0; i < mapped_cnt; i++) {
+        vmm_unmap(pml4, mapped[i].virt);
+        pmm_free(mapped[i].phys, 0);
+    }
+    pmm_free(pml4_phys, 0);
+}
+
+static uint64_t elf_phys_for_virt(const mapped_page *mapped, uint16_t mapped_cnt,
+    uint64_t virt) 
+{
+    uint64_t page = page_floor(virt);
+    for (uint16_t i = 0; i < mapped_cnt; i++) {
+        if (mapped[i].virt == page)
+            return mapped[i].phys;
+    }
+
+    return 0;
+}
+
+// copy bytes from segment to user virtual memory, user_virt need not be page aligned
+static int elf_copy_to_user(const mapped_page *mapped, uint16_t mapped_cnt, 
+    uint64_t user_virt, const uint8_t *src, uint64_t size) 
+{
+    while (size != 0) {
+        uint64_t phys = elf_phys_for_virt(mapped, mapped_cnt, user_virt);
+        if (phys == 0)
+            return ELF_ERR_SPAWN_CLEANUP;
+        
+        uint64_t page_offset   = user_virt & (PAGE_SIZE - 1);
+        uint64_t bytes_in_page = PAGE_SIZE - page_offset;
+
+        if (bytes_in_page > size)
+            bytes_in_page = size;
+        
+        // copy image to memory
+        memcpy(PHYS_TO_VIRT(phys) + page_offset, src, bytes_in_page);
+
+        user_virt += bytes_in_page;
+        src       += bytes_in_page;
+        size      -= bytes_in_page;
+    }
+
+    return OK;
+}
+
+// allocate memory for a zeroed out page, map it to users virtual memory (pml4 belongs)
+// to the user. virt must be page aligned.
+static int elf_map_zeroed_page(uint64_t *pml4, mapped_page *mapped, uint16_t *mapped_cnt,
+    uint64_t virt, uint64_t flags)
+{
+    if (*mapped_cnt >= ELF_MAX_MAPPED_PAGES)
+        return ELF_ERR_SPAWN_TOO_MANY_PAGES;
+    
+    uint64_t phys = pmm_alloc(0);
+    if (phys == 0)
+        return ELF_ERR_SPAWN_SEG_PAGE_ALLOC;
+    
+    // set to zero, map it
+    memset(PHYS_TO_VIRT(phys), 0, PAGE_SIZE);
+    vmm_map(pml4, virt, phys, flags);
+
+    // store the memory in our mapped pages array
+    mapped[*mapped_cnt].phys = phys;
+    mapped[*mapped_cnt].virt = virt;
+    (*mapped_cnt)++;
+
+    return OK;
+}
+
+// validate an elf header
 int elf_validate(const uint8_t *image, uint64_t image_size) {
+    return elf_parse(image, image_size, NULL);
+}
+
+// spawn a program described by the given elf file
+int elf_spawn(const uint8_t *img, uint64_t img_size, task **task_out) {
+    if (img == NULL || task_out == NULL)
+        return ELF_ERR_INVALID_ARG;
+    
+    int rc = OK;
     elf_view view;
-    return elf_parse(image, image_size, &view);
+    elf_read(img, img_size);
+
+    *task_out = NULL;
+
+    // parse the elf image
+    rc = elf_parse(img, img_size, &view);
+    if (rc != OK)
+        return rc;
+
+    uint64_t *pml4      = NULL;
+    uint64_t  phys_pml4 = 0;
+        
+    // alloc memory for user pml4
+    rc = vmm_create_user_pml4(&pml4, &phys_pml4);
+    if (rc != OK)
+        return ELF_ERR_SPAWN_PML4_ALLOC;
+
+    mapped_page mapped[ELF_MAX_MAPPED_PAGES];
+    uint16_t    mapped_cnt = 0;
+        
+    // alloc memory for each segment
+    for (uint16_t ph = 0; ph < view.program_count; ph++) {
+        const elf64_phdr *segment = &(view.program_headers[ph]);
+
+        if (segment->p_type != PT_LOAD)
+            continue;
+
+        uint64_t first_page = page_floor(segment->p_vaddr);
+        uint64_t last_page  = align_to_page(segment->p_vaddr + segment->p_memsz);
+        uint64_t flags      = elf_segment_pte_flags(segment->p_flags);
+
+        for (uint64_t page = first_page; page < last_page; page += PAGE_SIZE) {
+            rc = elf_map_zeroed_page(
+                pml4,           // user pml4
+                mapped,         // mapped arr
+                &mapped_cnt,    // n pages mapped so far
+                page,           // page to map
+                flags           // flags
+            );
+
+            if (rc != OK) {
+                elf_free(pml4, phys_pml4, mapped, mapped_cnt);
+                return rc;
+            }
+        }
+
+        rc = elf_copy_to_user(
+            mapped,                     // mapped arr
+            mapped_cnt,                 // n pages mapped so far
+            segment->p_vaddr,           // find phys addr for this user virt addr
+            img + segment->p_offset,    // source to copy to user mem
+            segment->p_filesz           // bytes to copy
+        );
+
+        if (rc != OK) {
+            elf_free(pml4, phys_pml4, mapped, mapped_cnt);
+            return rc;
+        }
+    }
+
+    // alloc memory for stack
+    for (uint64_t page = USER_STACK_BOTTOM; page < USER_STACK_TOP; page += PAGE_SIZE) {
+        rc = elf_map_zeroed_page(
+            pml4,                               // user pml4
+            mapped,                             // mapped arr
+            &mapped_cnt,                        // n pages mapped so far
+            page,                               // page to map
+            PTE_USER | PTE_WRITEABLE | PTE_NX   // flags
+        );
+
+        if (rc != OK) {
+            elf_free(pml4, phys_pml4, mapped, mapped_cnt);
+
+            if (rc == ELF_ERR_SPAWN_SEG_PAGE_ALLOC)
+                return ELF_ERR_SPAWN_STACK_PAGE_ALLOC;
+            
+            return rc;
+        }
+    }
+
+    task *new_task = task_create(user_task_entry);
+    if (new_task == NULL) {
+        elf_free(pml4, phys_pml4, mapped, mapped_cnt);
+        return ELF_ERR_SPAWN_TASK_ALLOC;
+    }
+
+    new_task->pml4      = pml4;
+    new_task->pml4_phys = phys_pml4;
+    new_task->user_rip  = view.header->e_entry;
+    new_task->user_rsp  = USER_STACK_TOP;
+
+    new_task->owns_user_addr_space = true;
+    new_task->user_page_count      = mapped_cnt;
+
+    for (uint16_t i = 0; i < mapped_cnt; i++) {
+        new_task->user_pages[i].phys = mapped[i].phys;
+        new_task->user_pages[i].virt = mapped[i].virt;
+    }
+
+    task_add(new_task);
+
+    *task_out = new_task;
+    return OK;
+}
+
+int elf_read(const uint8_t *img, uint64_t img_size) {
+    if (img == NULL || img_size == 0)
+        return ELF_ERR_INVALID_ARG;
+
+    elf_view view;
+    int rc = elf_parse(img, img_size, &view);
+    if (rc != OK)
+        return rc;
+
+    elf_read_header(view.header);
+    elf_read_pheaders(view.program_headers, view.program_count);
+
+    return OK;
 }

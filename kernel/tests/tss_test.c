@@ -3,7 +3,7 @@
 #include "kernel/tss.h"
 #include "drivers/serial.h"
 
-void tss_test(struct task *current) {
+void tss_test(task *current) {
     uint16_t tr16;
     asm volatile("str %0" : "=r"(tr16));
 
