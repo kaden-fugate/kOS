@@ -38,12 +38,12 @@ typedef struct task {
 
 extern task boot_task;
 extern task *current;
-extern task *task_b;
 
 task *task_create(void (*)(void));
 void schedule();
 void task_init();
 void task_add(task*);
+__attribute__((noreturn))
 void task_exit();
 void task_join(task*);
 void task_reap(task*);

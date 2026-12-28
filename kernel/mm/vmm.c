@@ -224,3 +224,37 @@ int vmm_create_user_pml4(uint64_t **pml4_out, uint64_t *pml4_phys_out) {
 
     return OK;
 }
+
+void vmm_destroy_user_pml4(uint64_t *pml4, uint64_t pml4_phys) {
+    for (uint16_t i = 0; i < 256; i++) {
+        uint64_t pml4e = pml4[i];
+        if (!(pml4e & PTE_PRESENT))
+            continue;
+
+        uint64_t pdpt_phys = pml4e & PTE_ADDR_MASK;
+        uint64_t *pdpt     = PHYS_TO_VIRT(pdpt_phys);
+        
+        for (uint16_t j = 0; j < 512; j++) {
+            uint64_t pdpte = pdpt[j];
+            if (!(pdpte & PTE_PRESENT) || (pdpte & PTE_PS))
+                continue;
+            
+            uint64_t pd_phys = pdpte & PTE_ADDR_MASK;
+            uint64_t *pd     = PHYS_TO_VIRT(pd_phys);
+
+            for (uint16_t k = 0; k < 512; k++) {
+                uint64_t pde = pd[k];
+                if (!(pde & PTE_PRESENT) || (pde & PTE_PS))
+                    continue;
+                
+                pmm_free(pde & PTE_ADDR_MASK, 0);
+            }
+
+            pmm_free(pd_phys, 0);
+        }
+
+        pmm_free(pdpt_phys, 0);
+    }
+
+    pmm_free(pml4_phys, 0);
+}
