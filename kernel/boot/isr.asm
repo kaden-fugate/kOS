@@ -85,9 +85,7 @@ isr_common_stub:
     mov rdi, rsp
     
     cld
-    sub rsp, 8
     call idt_common_handler
-    add rsp, 8
 
     ; restore all registers
     pop r15

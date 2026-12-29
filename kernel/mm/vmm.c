@@ -35,37 +35,46 @@ static uint64_t *get_or_create_table(uint64_t *parent_ent, uint64_t flags) {
         if (!new_table) return NULL;
         
         memset((void*)PHYS_TO_VIRT(new_table), 0, PAGE_SIZE);
-        *parent_ent = new_table | PTE_PRESENT | PTE_WRITEABLE | flags;
+        *parent_ent = new_table | PTE_PRESENT | PTE_WRITEABLE | (flags & PTE_USER);
     }
 
     // return parent entrys physical address
     return PHYS_TO_VIRT(*parent_ent & PTE_ADDR_MASK);
 }
 
-static void vmm_map_locked(uint64_t *pml4, uint64_t virt, uint64_t phys, 
+static int vmm_map_locked(uint64_t *pml4, uint64_t virt, uint64_t phys,
     uint64_t flags) 
 {
     // get pdpt, pd, pt
     uint64_t *pdpt = get_or_create_table(&pml4[PML4_IDX(virt)], flags);
-    if (!pdpt) return;
+    if (!pdpt)
+        return VMM_ERR_MAP_FAILED;
 
-    uint64_t *pd   = get_or_create_table(&pdpt[PDPT_IDX(virt)], flags);
-    if (!pd) return;
+    uint64_t *pd = get_or_create_table(&pdpt[PDPT_IDX(virt)], flags);
+    if (!pd)
+        return VMM_ERR_MAP_FAILED;
     
-    uint64_t *pt   = get_or_create_table(&pd[PD_IDX(virt)], flags);
-    if (!pt) return;
+    uint64_t *pt = get_or_create_table(&pd[PD_IDX(virt)], flags);
+    if (!pt)
+        return VMM_ERR_MAP_FAILED;
 
     // map PTE to phys with given flags + present
     pt[PT_IDX(virt)] = (phys & PTE_ADDR_MASK) | PTE_PRESENT | flags;
 
     // invalidate the previous TLB cache for this virtual address
     asm volatile("invlpg (%0)" : : "r"(virt) : "memory");
+
+    return OK;
 }
 
-void vmm_map(uint64_t *pml4, uint64_t virt, uint64_t phys, uint64_t flags) {
+int vmm_map(uint64_t *pml4, uint64_t virt, uint64_t phys, uint64_t flags) {
+    int rc = OK;
+
     uint64_t f = irq_save();
-    vmm_map_locked(pml4, virt, phys, flags);
+    rc = vmm_map_locked(pml4, virt, phys, flags);
     irq_restore(f);
+
+    return rc;
 }
 
 static uint64_t vmm_translate_locked(uint64_t virt) {
@@ -138,13 +147,21 @@ void vmm_unmap(uint64_t *pml4, uint64_t virt) {
 }
 
 uint64_t vmm_alloc(uint64_t *pml4, uint64_t virt, uint8_t order, uint64_t flags) {
+
     uint64_t phys = pmm_alloc(order);
     if (phys == 0) 
         return 0;
 
     uint64_t n_pages = 1ULL << order;
     for (uint64_t i = 0; i < n_pages; i++) {
-        vmm_map(pml4, virt + (i * PAGE_SIZE), phys + (i * PAGE_SIZE), flags);
+        uint64_t off = i * PAGE_SIZE;
+        if (vmm_map(pml4, virt + off, phys + off, flags) != OK) {
+            for (uint64_t j = 0; j < i; j++)
+                vmm_unmap(pml4, virt + j * PAGE_SIZE);
+
+            pmm_free(phys, order);
+            return 0;
+        }
     }
 
     return virt;
@@ -223,4 +240,38 @@ int vmm_create_user_pml4(uint64_t **pml4_out, uint64_t *pml4_phys_out) {
     *pml4_phys_out = phys;
 
     return OK;
+}
+
+void vmm_destroy_user_pml4(uint64_t *pml4, uint64_t pml4_phys) {
+    for (uint16_t i = 0; i < 256; i++) {
+        uint64_t pml4e = pml4[i];
+        if (!(pml4e & PTE_PRESENT))
+            continue;
+
+        uint64_t pdpt_phys = pml4e & PTE_ADDR_MASK;
+        uint64_t *pdpt     = PHYS_TO_VIRT(pdpt_phys);
+        
+        for (uint16_t j = 0; j < 512; j++) {
+            uint64_t pdpte = pdpt[j];
+            if (!(pdpte & PTE_PRESENT) || (pdpte & PTE_PS))
+                continue;
+            
+            uint64_t pd_phys = pdpte & PTE_ADDR_MASK;
+            uint64_t *pd     = PHYS_TO_VIRT(pd_phys);
+
+            for (uint16_t k = 0; k < 512; k++) {
+                uint64_t pde = pd[k];
+                if (!(pde & PTE_PRESENT) || (pde & PTE_PS))
+                    continue;
+                
+                pmm_free(pde & PTE_ADDR_MASK, 0);
+            }
+
+            pmm_free(pd_phys, 0);
+        }
+
+        pmm_free(pdpt_phys, 0);
+    }
+
+    pmm_free(pml4_phys, 0);
 }
