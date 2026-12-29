@@ -84,8 +84,6 @@ void schedule() {
     if (!next || next == prev) 
         return;
 
-    current = next;
-
     if (next->pml4_phys != prev->pml4_phys)
         write_cr3(next->pml4_phys);
 
@@ -93,6 +91,10 @@ void schedule() {
     // resume a saved kernel context or start a new task.
     tss_set_rsp0(next->kstack_top);
 
+    // switch from task A to task B, update each tasks state and switch current
+    prev->state = TASK_READY;
+    next->state = TASK_RUNNING;
+    current     = next;
     switch_context(&prev->rsp, next->rsp);
 }
 
@@ -130,10 +132,12 @@ void task_exit() {
     task *next = task_remove(dead);
 
     dead->state = TASK_DEAD;
-    current = next;
     write_cr3(next->pml4_phys);
 
     tss_set_rsp0(next->kstack_top);
+
+    next->state = TASK_RUNNING;
+    current     = next;
     switch_context(&dead->rsp, next->rsp);
 
     for (;;) { 
