@@ -1,0 +1,740 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{helvet}
+\usepackage{amsmath,booktabs,tabularx,caption,float,listings,tikz,fancyhdr}
+\usepackage[margin=0.92in,headheight=15pt]{geometry}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\renewcommand{\familydefault}{\sfdefault}
+\definecolor{ink}{HTML}{183148}
+\definecolor{accent}{HTML}{006C70}
+\definecolor{wash}{HTML}{E4F3F1}
+\definecolor{rule}{HTML}{A7BBC6}
+\definecolor{soft}{HTML}{EFF3F6}
+\color{ink}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\bfseries\color{accent} kOS}
+\fancyhead[R]{\small The task lifecycle}
+\fancyfoot[L]{\small x86-64 kernel internals}
+\fancyfoot[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\captionsetup{font=small,labelfont=bf,skip=7pt}
+\numberwithin{figure}{section}
+
+\lstset{language=C,basicstyle=\ttfamily\small,keywordstyle=\color{accent}\bfseries,
+    commentstyle=\color{accent},showstringspaces=false,columns=fullflexible,
+    keepspaces=true,backgroundcolor=\color{soft},frame=single,rulecolor=\color{rule},
+    framesep=6pt,xleftmargin=7pt,xrightmargin=7pt,aboveskip=9pt,belowskip=5pt}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\newcommand{\fn}[1]{\texttt{#1()}}
+
+\newcommand{\field}[2]{\texttt{#1->#2}}
+
+\newcommand{\note}[1]{\par\smallskip{\color{accent}\bfseries #1}\par}
+
+\newcommand{\source}[1]{\par\smallskip{\small\color{accent}\textbf{In the source}\quad\texttt{#1}}\par}
+
+\tikzset{slot/.style={draw=rule,minimum width=6.1cm,minimum height=.6cm,
+    font=\ttfamily\small,inner sep=2pt},active/.style={fill=wash,draw=accent},
+    ptr/.style={-{Stealth[length=2mm]},thick,accent},
+    link/.style={-{Stealth[length=2mm]},thick,ink},
+    box/.style={draw=rule,rounded corners=3pt,fill=soft,minimum height=.85cm,
+    minimum width=2.4cm,align=center,font=\small},
+    labeltext/.style={font=\small,align=left}}
+
+\newcommand{\stackends}[2]{%
+    \node[above=3pt of #1,font=\small] {Lower addresses};
+    \node[below=3pt of #2,font=\small] {Higher addresses};}
+
+\newcommand{\point}[2]{\draw[ptr] ([xshift=9mm]#1.east)
+    node[right,labeltext] {#2} -- (#1.east);}
+
+\begin{document}
+
+\hypersetup{pageanchor=false}
+\begin{titlepage}                                                                        % <----- begin of title page
+    \thispagestyle{empty}
+    \vspace*{1.1cm}
+    {\large\bfseries\color{accent} kOS \quad--\quad Kernel internals\par}
+    \vspace{1.3cm}
+    {\fontsize{36}{42}\selectfont\bfseries The task lifecycle\par}
+    \vspace{.35cm}
+    {\Large From an ELF image to ring 3 and back\par}
+    \vspace{1cm}
+    {\color{accent}\rule{\linewidth}{1.2pt}}
+    \vspace{.45cm}
+    How does a task resume a call to \fn{schedule} that it made before another task took
+    over the CPU? Follow a program through kOS, from its first kernel stack to the moment
+    another task frees that stack.
+
+    The examples use a single CPU. Task A is already running when the timer fires. Task B
+    starts for the first time in Section 4 and resumes an earlier interrupt in Section 6.
+    Both examples use the same assembly routine. What changes is the return address on
+    B's stack.
+
+    \vspace{.6cm}
+    \setcounter{tocdepth}{1}
+    \tableofcontents
+    \vfill\
+
+    {\small\bfseries\color{accent} Reading the stack diagrams\par}
+    Each stack grows upwards on the page. Lower addresses are at the top. A push
+    subtracts eight bytes from \code{rsp} before writing a value. A pop reads that value
+    and advances \code{rsp} toward higher addresses.
+\end{titlepage}                                                                          % <----- end of title page
+
+\setcounter{page}{1}
+\hypersetup{pageanchor=true}
+
+\section{The task structure}                                                             % <----- begin of section 1
+
+A task is the unit of execution that the kOS scheduler can pause and resume. The kernel
+keeps a record of its stack, address space, position in the run queue, and any user pages
+it owns.
+
+\subsection{What the kernel records}
+The supporting types in \code{kernel/task.h} describe a task's state and one pair of
+virtual and physical page addresses.
+
+\begin{lstlisting}
+enum task_state { TASK_READY, TASK_RUNNING, TASK_DEAD };
+
+typedef struct {
+    uint64_t phys; // physical frame address
+    uint64_t virt; // virtual page address
+} task_user_page;
+
+typedef struct task {
+    uint64_t     rsp;         // saved kernel stack ptr
+    uint64_t    *pml4;        // kernel pointer to the page table
+    uint64_t     pml4_phys;   // physical address for cr3
+    uint8_t     *stk_base;    // low end of the kernel stack
+    uint64_t     kstack_top;  // high end of the kernel stack
+    struct task *next;        // successor in the run queue
+    volatile enum task_state state;
+
+    uint64_t user_rip;      // initial user instruction pointer
+    uint64_t user_rsp;      // initial user stack pointer
+
+    uint8_t        owns_user_addr_space;
+    task_user_page user_pages[TASK_MAX_USER_PAGES];
+    uint16_t       user_page_count;
+} task;
+\end{lstlisting}
+
+\subsection{Which stack pointer matters?}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+\textbf{Field} & \textbf{How kOS uses it}\\
+\midrule
+\code{kstack\_top} &
+Fixed upper boundary of the kernel stack. The CPU starts here
+on a fresh interrupt from ring 3.\\
+\code{rsp} &
+Saved position inside the kernel stack. The context switch uses
+it to resume a suspended call or start a new task.\\
+\code{user\_rsp} &
+Initial user stack pointer for an ELF program. Later interrupts
+save the live user \code{rsp} on the kernel stack.\\
+\bottomrule
+\end{tabularx}
+
+The pointer \code{current} identifies the running task. In this version, \fn{task\_init}
+marks the boot task \code{TASK\_RUNNING}, and the scheduler uses \code{current} to track
+subsequent switches. A task that exits is marked \code{TASK\_DEAD}.
+
+\clearpage                                                                               % <----- end of section 1
+
+\section{Creating a task}                                                                % <----- begin of section 2
+
+\subsection{The boot task and a new task}
+At boot, \fn{task\_init} wraps the already executing kernel in \code{boot\_task}. It
+sets \code{current} to that task and links the task to itself. Its saved \code{rsp}
+starts at zero. The first switch away records the live kernel stack position.
+
+A new task needs a stack that the scheduler can restore on its very first switch. The
+caller supplies a function that takes no arguments and returns no value.
+
+\begin{lstlisting}
+task *task_create(void (*entry)(void));
+\end{lstlisting}
+
+\subsection{Building the initial kernel stack}
+\begin{enumerate}
+    \item Allocate the task record and a 16 KiB kernel stack. If either
+    allocation fails, return \code{NULL}, freeing the record if necessary.
+
+    \item Align the high end of the stack down to a 16-byte boundary
+    and record it in \code{kstack\_top}.
+
+    \item Write the addresses of \code{task\_exit} and \code{entry},
+    then zeroes for \code{rbp}, \code{rbx}, \code{r12}, \code{r13},
+    \code{r14}, and \code{r15}, in that order. The code uses a local
+    pointer to build this frame while the caller continues on its
+    own stack.
+
+    \item Set the saved \code{rsp} to \code{kstack\_top} minus 64 bytes
+    and mark the task \code{TASK\_READY}. Initialize its page-table
+    pointers to the kernel's PML4, its successor to \code{NULL}, and
+    its user entry, stack pointer, ownership flag, and page count to zero.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+    \node[slot,fill=soft] (free) {Unused stack space};
+    \node[slot,active,below=0pt of free] (r15) {r15 = 0};
+
+    \foreach \reg/\prev in {r14/r15,r13/r14,r12/r13,rbx/r12,rbp/rbx} {
+        \node[slot,below=0pt of \prev] (\reg) {\reg\ = 0};
+    }
+
+    \node[slot,active,below=0pt of rbp] (entry) {entry};
+    \node[slot,below=0pt of entry] (exit) {task\_exit};
+
+    \stackends{free}{exit}
+    \point{r15}{Saved \field{task}{rsp}}
+    \point{entry}{First \code{ret} destination}
+
+    \draw[ptr] ([xshift=9mm]free.north east)
+        node[right,labeltext] {\code{stk\_base}}
+        -- (free.north east);
+
+    \draw[ptr] ([xshift=9mm,yshift=2pt]exit.east)
+        node[right,labeltext] {If \code{entry} returns}
+        -- (exit.east);
+
+    \draw[ptr] ([xshift=9mm,yshift=-4pt]exit.south east)
+        node[right,labeltext] {\code{kstack\_top}}
+        -- (exit.south east);
+\end{tikzpicture}
+\caption{The new kernel stack. Each of the eight initialized slots
+occupies eight bytes. The unused region is compressed.}
+\label{fig:new-task-stack}
+\end{figure}
+
+The caller receives a task pointer. It can supply a private address space and user entry
+values before adding the task to the run queue.
+
+\clearpage                                                                               % <----- end of section 2
+
+\section{Loading and queuing a user program}                                             % <----- begin of section 3
+\subsection{From the initramfs to a runnable task}
+
+The ELF test locates \code{./bin/hello} in the initial RAM filesystem and passes the
+image and its size to \fn{elf\_spawn}. The loader validates the ELF header and program
+headers, then creates a private top-level page table (pml4). The upper half shares the
+kernel mappings.
+
+For each \code{PT\_LOAD} segment, the loader maps zeroed physical frames at the requested
+user virtual addresses. It copies \code{p\_filesz} bytes  from the image through the
+kernel's direct physical memory map.  The remaining bytes up to \code{p\_memsz} stay
+zero. This gives the program zero-initialized storage even when those bytes occupy no
+space in the file.
+
+The loader maps a writable, non-executable user stack and calls
+\code{task\_create(user\_task\_entry)}. It fills in the private pml4, the ELF entry\
+point, and the initial user stack pointer. The task takes ownership of the address space
+and its recorded pages before the loader calls \fn{task\_add}.
+
+\subsection{Inserting a task into the run queue}
+
+The scheduler follows a circular list in round-robin order. Each task's \code{next}
+pointer identifies its successor. With B running, the next three selections in
+Figure~\ref{fig:round-robin} are C, A, and B.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=1.8cm]
+    \node[box] (a) {Task A};
+    \node[box,active,right=of a] (b) {Task B};
+    \node[box,right=of b] (c) {Task C};
+
+    \draw[link] (a)--(b);
+    \draw[link] (b)--(c);
+    \draw[link] (c.south)--++(0,-.55) -| (a.south);
+    \draw[ptr] ([yshift=6mm]b.north)
+        node[above,font=\small] {\code{current}} -- (b.north);
+\end{tikzpicture}
+\caption{Three tasks in a circular run queue.}
+\label{fig:round-robin}
+\end{figure}
+
+The function \code{void task\_add(task *t)} inserts a task immediately after
+\code{current}. For Task D, the first assignment preserves the link to C. The second
+makes D the next task to run. Interrupts are disabled during the two updates so the timer
+cannot observe a partial insertion.
+
+\begin{lstlisting}
+// insert a new task into the list
+t->next       = current->next;
+current->next = t;
+\end{lstlisting}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=1.65cm]
+    \node[box] (a) {Task A};
+    \node[box,active,right=of a] (b) {Task B};
+    \node[box,right=of b] (d) {Task D};
+    \node[box,right=of d] (c) {Task C};
+
+    \draw[link] (a)--(b);
+    \draw[ptr] (b)--node[above,font=\small]{\field{B}{next}}(d);
+    \draw[ptr] (d)--node[above,font=\small]{\field{D}{next}}(c);
+    \draw[link] (c.south)--++(0,-.55) -| (a.south);
+    \draw[ptr] ([yshift=6mm]b.north)
+        node[above,font=\small] {\code{current}} -- (b.north);
+\end{tikzpicture}
+\caption{After inserting D, the order from B is D, C, A, then B again.}
+\label{fig:round-robin-insertion}
+\end{figure}
+
+\clearpage                                                                               % <----- end of section 3
+
+\section{First entry into ring 3}                                                        % <----- begin of section 4
+\label{sec:ring-3}
+\subsection{Choosing a new task}
+
+Suppose Task A is running in ring 3 and Task B is a newly queued ELF task. A timer
+interrupt brings A into the kernel. The interrupt handler calls \fn{schedule}, which
+selects B through \field{current}{next}. Section~\ref{sec:timer} traces the interrupt in
+detail.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=10mm,
+    flowstep/.style={box,minimum width=3.6cm}]
+    \node[flowstep] (a) {A in ring 3};
+    \node[flowstep,right=of a] (irq) {Timer handler\\vector \code{0x20}};
+    \node[flowstep,right=of irq] (sched) {\fn{schedule}};
+    \node[flowstep,below=of sched] (sw) {\code{switch\_context}};
+    \node[flowstep,active,left=of sw] (entry) {\fn{user\_task\_entry}};
+    \node[flowstep,active,left=of entry] (enter) {\fn{enter\_user}};
+    \node[flowstep,active,below=of enter] (iret) {\code{iretq}};
+    \node[flowstep,active,right=of iret] (b) {B in ring 3\\ELF entry point};
+
+    \draw[link] (a)--(irq);
+    \draw[link] (irq)--(sched);
+    \draw[link] (sched)--(sw);
+    \draw[ptr] (sw)--node[above,font=\footnotesize]{\code{ret}}(entry);
+    \draw[ptr] (entry)--(enter);
+    \draw[ptr] (enter)--(iret);
+    \draw[ptr] (iret)--(b);
+\end{tikzpicture}
+\caption{The first switch to B. The kernel starts B on its own kernel
+stack before transferring control to the ELF entry point.}
+\label{fig:ring-3-entry-overview}
+\end{figure}
+
+The scheduler sets \code{current} to B. If the page tables differ, it loads B's physical
+pml4 address into \code{cr3}. It also sets \code{tss.rsp0} to B's \code{kstack\_top} for
+the next interrupt from user mode. The CPU still runs on A's kernel stack.
+
+\subsection{Three snapshots of the switch}
+
+The call to \code{switch\_context} pushes A's return address in \fn{schedule}. The
+assembly saves the six callee-saved registers and stores the resulting stack pointer in
+\field{A}{rsp}. It then loads \field{B}{rsp} into the live \code{rsp}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    cell/.style={slot,minimum width=4.55cm,minimum height=.56cm,
+                 font=\ttfamily\footnotesize}
+]
+    \foreach \x/\name/\heading in {
+        0/a/{A at entry},5.15/b/{A saved},10.3/c/{B loaded}
+    }{
+        \node[font=\small\bfseries] at (\x,0) {\heading};
+        \node[font=\footnotesize] at (\x,-.48) {Lower addresses};
+        \node[cell,fill=soft] (\name free) at (\x,-1.05) {Unused space};
+    }
+
+    \foreach \i/\reg in {1/r15,2/r14,3/r13,4/r12,5/rbx,6/rbp}{
+        \node[cell] (a\i) at (0,{-1.05-.56*\i}) {unused};
+        \node[cell] (b\i) at (5.15,{-1.05-.56*\i}) {\reg};
+        \node[cell] (c\i) at (10.3,{-1.05-.56*\i}) {\reg\ = 0};
+    }
+
+    \node[cell,active,below=0pt of a6] (ar) {return to schedule};
+    \node[cell,below=0pt of b6] (br) {return to schedule};
+    \node[cell,active,below=0pt of c6] (cr) {user\_task\_entry};
+    \node[cell,below=0pt of ar] (at) {Older frames};
+    \node[cell,below=0pt of br] (bt) {Older frames};
+    \node[cell,below=0pt of cr] (ct) {task\_exit};
+
+    \foreach \n in {ar,b1,c1}{
+        \draw[ptr] ([xshift=-3mm]\n.west)--(\n.west);
+    }
+
+    \node[font=\footnotesize] at (5.15,-6.12) {Higher addresses};
+\end{tikzpicture}
+\caption{The arrows mark live \code{rsp}. At left it points to A's
+return address. In the middle it points to A's saved \code{r15}.
+At right it points to B's saved \code{r15}, before any register is popped.}
+\label{fig:stack-switch}
+\end{figure}
+
+\clearpage
+\subsection{Why the first return starts a function}
+
+Immediately after \code{mov rsp, rsi}, the CPU is still executing \code{switch\_context}
+in ring 0. The next instruction, \code{pop r15}, reads from B's stack. The six pops
+restore \code{r15}, \code{r14}, \code{r13}, \code{r12}, \code{rbx}, \code{rbp} in that
+order. All six values are zero because B has never run before.
+
+What happens when the assembly executes \code{ret}? The next slot contains the address of
+\code{user\_task\_entry}. The loader supplied that address to \fn{task\_create}, which
+put it in the return slot shown in Figure~\ref{fig:new-task-stack}. The CPU loads it into
+\code{rip} and starts executing B's entry function in ring 0.
+
+\subsection{Preparing the first return to user mode}
+
+In \fn{user\_task\_entry}, B calls \fn{enter\_user} with \field{current}{user\_rip} and
+\field{current}{user\_rsp}. The first value is the ELF entry point. The second is
+\code{USER\_STACK\_TOP}, the high boundary of the mapped user stack. The first push will
+write eight bytes below that boundary.
+
+B has no earlier user execution to resume, so \fn{enter\_user} constructs the frame that
+\code{iretq} expects. It pushes the user stack segment, user stack pointer, flags, user
+code segment, and user instruction pointer, in that order. It sets the interrupt-enable
+bit (IF) in the saved flags so that timer interrupts can arrive once B starts.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+    \node[slot,active] (rip) {rip = user\_rip};
+    \node[slot,below=0pt of rip] (cs) {cs = 0x1B};
+    \node[slot,below=0pt of cs] (flags) {rflags with IF = 1};
+    \node[slot,below=0pt of flags] (rsp) {rsp = user\_rsp};
+    \node[slot,below=0pt of rsp] (ss) {ss = 0x23};
+
+    \stackends{rip}{ss}
+    \point{rip}{live kernel \code{rsp}}
+    \point{rsp}{initial user stack pointer}
+\end{tikzpicture}
+\caption{B's kernel stack immediately before \code{iretq}. The CPU
+reads the five eight-byte slots from top to bottom.}
+\label{fig:first-iret-frame}
+\end{figure}
+
+The code selector \code{0x1B} selects ring 3. The CPU loads the program's entry point
+into \code{rip} and its initial user stack pointer into \code{rsp}. B now executes its
+first user instruction.
+
+For \code{hello}, the entry point is \code{\_start} in \code{user/crt0.asm}. It calls
+\fn{main}, which writes a message to the console using \code{SYS\_WRITE}. When \fn{main}
+returns, \code{\_start} requests \code{SYS\_EXIT}.
+
+\source{kernel/switch.asm, kernel/enter\_user.asm, user/crt0.asm}
+\clearpage                                                                               % <----- end of section 4
+
+\section{A timer interrupt from ring 3}                                                  % <----- begin of section 5
+\label{sec:timer}
+
+In Section~\ref{sec:ring-3}, the kernel built a return frame to start a new program. Now
+consider Task A running in ring 3 when the timer fires. This time the CPU builds the
+frame automatically, recording the instruction and stack pointers that A needs to resume.
+
+\subsection{How the CPU finds the timer handler}
+
+During boot, \fn{pic\_remap} configures the master Programmable Interrupt
+Controller (PIC) so its first interrupt request corresponds to vector \code{0x20}.
+The Programmable Interval Timer (PIT) uses IRQ 0, so the PIC delivers vector \code{0x20},
+or 32 in decimal.
+
+In \fn{idt\_init}, the kernel places the address of \code{isr32} in entry 32 of the
+Interrupt Descriptor Table (IDT). The \code{lidt} instruction loads the table's base
+address and limit into the CPU's IDTR register. Each entry is 16 bytes long, so the CPU
+finds the gate at
+\[
+    \text{IDTR base} + 32 \times 16 = \text{IDT base} + \mathtt{0x200}
+\]
+The gate supplies the kernel code selector and the address to load into \code{rip}. The
+assembler and linker resolve the label \code{isr32} to that address when building the
+kernel.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=1.35cm]
+    \node[box] (pit) {PIT};
+    \node[box,right=of pit] (pic) {Master PIC};
+    \node[box,right=of pic] (idt) {IDT entry 32};
+    \node[box,active,right=of idt] (isr) {\code{isr32}};
+
+    \draw[link] (pit)--node[above,font=\small]{IRQ 0}(pic);
+    \draw[link] (pic)--node[above,font=\small]{\code{0x20}}(idt);
+    \draw[ptr] (idt)--node[above,font=\small]{Address}(isr);
+\end{tikzpicture}
+\caption{The timer raises IRQ 0. The PIC supplies the vector, and
+the CPU uses it to locate the handler's address.}
+\end{figure}
+
+\subsection{Changing from the user stack to the kernel stack}
+
+Just before the interrupt, the live \code{rsp} points into A's user stack. The CPU needs
+a kernel-controlled stack on which it can save that value and run the handler.
+
+When the scheduler selected Task A, it set \code{tss.rsp0} to \field{A}{kstack\_top}. The
+Task State Segment (TSS) holds this address for the CPU. The timer gate targets ring 0
+and has an Interrupt Stack Table index of zero, so the CPU takes the new stack pointer
+from \code{tss.rsp0}.
+
+The CPU saves the interrupted task's user \code{ss}, \code{rsp}, \code{rflags},
+\code{cs}, and \code{rip} on A's kernel stack, in that order. The interrupt gate also
+clears the live interrupt-enable flag. By the time \code{isr32} begins executing, the CPU
+is in ring 0 and the return frame is already in memory.
+
+\note{What if the timer interrupts kernel code?}
+With the same gate, an interrupt in ring 0 uses the active kernel stack. In either case,
+the handler eventually uses \code{iretq} to resume the interrupted code. The saved
+\code{cs} identifies its ring.
+
+\source{drivers/pic.c, kernel/idt.c, kernel/tss.c}
+
+\clearpage
+
+\subsection{Saving the remaining registers}
+
+In \code{boot/isr.asm}, \code{ISR\_NOERR 32} defines \code{isr32}. The timer supplies no
+error code, so the stub pushes zero for that slot, pushes the vector number, and jumps to
+\code{isr\_common\_stub}.
+
+The common stub saves the remaining general-purpose registers. The last push saves
+\code{r15}, the first field of \code{interrupt\_frame}. The instruction
+\code{mov rdi, rsp} passes the frame address as the first argument to
+\fn{idt\_common\_handler}. The subsequent \code{call} supplies the return address for the
+C handler.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    s/.style={slot,minimum height=.49cm,minimum width=5.3cm,
+              font=\ttfamily\footnotesize}
+]
+    \foreach \v [count=\i from 0] in {
+        r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax,
+        {vector = 32},{error code = 0},
+        {user rip},{user cs},{user rflags},{user rsp},{user ss}
+    }{
+        \node[s] (s\i) at (0,{-0.49*\i}) {\v};
+        \pgfmathtruncatemacro{\offset}{8*\i}
+        \node[left=3pt of s\i,font=\ttfamily\footnotesize] {+\offset};
+    }
+
+    \stackends{s0}{s21}
+    \draw[ptr] ([xshift=-12mm]s0.west)
+        node[left,labeltext] {live \code{rsp} and \code{rdi}}
+        -- ([xshift=-6mm]s0.west);
+
+    \foreach \first/\last/\label in {
+        0/14/{common stub},15/16/{\code{isr32}},17/21/{CPU}
+    }{
+        \draw[thick,accent] ([xshift=4mm]s\first.north east)
+            -- ++(3mm,0) |- ([xshift=4mm]s\last.south east);
+        \node[right=9mm,font=\small]
+            at ($(s\first.east)!.5!(s\last.east)$) {\label};
+    }
+\end{tikzpicture}
+\caption{A's interrupt frame after \code{mov rdi, rsp}. Offsets at
+left are bytes from the frame pointer. Each row is one eight-byte
+slot, for a total of 176 bytes.}
+\label{fig:timer-interrupt-frame}
+\end{figure}
+
+\subsection{Acknowledging the timer}
+
+The handler checks \field{frame}{vector} for \code{PIT\_IRQ\_VEC}. It increments
+\code{pit\_ticks}, then acknowledges IRQ 0 with \code{pic\_send\_eoi(0)} before calling
+\fn{schedule}. The acknowledgment lets the PIC deliver another timer interrupt while A's
+handler is suspended and another task is running.
+
+\clearpage                                                                               % <----- end of section 5
+
+\section{Switching from A to B and back}                                                 % <----- begin of section 6
+
+In Section~\ref{sec:ring-3}, B was starting for the first time. Now suppose B has
+already run and was previously interrupted by the timer. Its unfinished interrupt handler
+is still on its kernel stack. For this example, assume the run queue contains only A and
+B.
+
+\subsection{Suspending Task A}
+
+A is now inside \fn{schedule} after the interrupt described in Section~\ref{sec:timer}.
+The scheduler selects B through \field{current}{next}, updates \code{current}, and writes
+B's physical pml4 address to \code{cr3} if the address spaces differ. It sets
+\code{tss.rsp0} to \field{B}{kstack\_top}.
+
+The CPU still uses A's kernel stack. Both address spaces contain the kernel mappings, so
+the scheduler can continue accessing A's stack after the change to \code{cr3}. With
+\code{prev} pointing to A and \code{next} pointing to B, the scheduler makes this call.
+
+\begin{lstlisting}
+switch_context(&prev->rsp, next->rsp);
+\end{lstlisting}
+
+The \code{call} pushes the address of the next instruction in \fn{schedule}. The assembly
+pushes six registers and saves the resulting stack pointer in \field{A}{rsp}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    slot/.append style={minimum height=.53cm,font=\ttfamily\footnotesize}
+]
+    \node[slot,active] (r15) {r15};    
+    \foreach \reg/\prev in {r14/r15,r13/r14,r12/r13,rbx/r12,rbp/rbx} {
+        \node[slot,below=0pt of \prev] (\reg) {\reg};
+    }
+
+    \node[slot,active,below=0pt of rbp] (ret) {return address in schedule};
+    \node[slot,fill=soft,below=0pt of ret] (calls) {handler and scheduler frames};
+    \node[slot,fill=soft,below=0pt of calls] (gpr) {15 saved registers};
+    \node[slot,below=0pt of gpr] (vec) {vector = 32};
+    \node[slot,below=0pt of vec] (err) {error code = 0};
+    \node[slot,active,below=0pt of err] (rip) {user rip};
+    \node[slot,below=0pt of rip] (cs) {user cs};
+    \node[slot,below=0pt of cs] (flags) {user rflags};
+    \node[slot,below=0pt of flags] (rsp) {user rsp};
+    \node[slot,below=0pt of rsp] (ss) {user ss};
+
+    \stackends{r15}{ss}
+    \point{r15}{Saved \field{A}{rsp}}
+    \point{ret}{\code{ret} resumes the kernel call}
+    \point{rip}{\code{iretq} resumes user code}
+\end{tikzpicture}
+\caption{A's kernel stack just before \code{mov rsp, rsi}. The shaded
+groups compress several slots. The two return addresses serve different
+stages of the same resumption.}
+\label{fig:two-return-addresses}
+\end{figure}
+
+\vspace{-2pt}
+One saved stack pointer is enough to reach both return addresses. The six pops and
+\code{ret} lead back to \fn{schedule}. As the remaining calls return, the stack pointer
+moves toward the original interrupt frame.
+
+\clearpage
+
+\subsection{Resuming Task B}
+
+The next instruction in \code{switch\_context} is \code{mov rsp, rsi}. The register
+\code{rsi} contains \field{B}{rsp}, so the CPU now uses B's kernel stack. A's stack
+remains in memory as shown in Figure~\ref{fig:two-return-addresses}.
+
+The six pops restore B's saved registers. The following \code{ret} reads the return
+address that B's earlier call to \code{switch\_context} placed on B's stack. Execution
+continues in that earlier invocation of \fn{schedule}.
+
+B's \fn{schedule} returns to \fn{idt\_common\_handler}, which returns to
+\code{isr\_common\_stub}. The stub restores general-purpose registers it saved when B was
+interrupted and skips the vector and error-code slots. The live \code{rsp} now points
+to B's saved user \code{rip}. The instruction \code{iretq} restores the original
+interrupt frame and returns B to ring 3.
+
+\subsection{Returning to Task A}
+
+Suppose the next timer interrupt occurs while Task B is executing user code. The CPU uses
+the kernel stack top that the scheduler stored in \code{tss.rsp0} for B. The same
+interrupt path leads back to \fn{schedule}, which selects A, restores its address space
+if needed, and updates \code{tss.rsp0} for A.
+
+This time, \code{switch\_context} saves B's kernel stack pointer and loads
+\field{A}{rsp}. The CPU restores the six registers at the top of
+Figure~\ref{fig:two-return-addresses}. A's original call to \code{switch\_context}
+finally returns.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm,
+    flowstep/.style={box,minimum width=5.1cm}]
+    \node[flowstep] (a) {A runs in ring 3};
+    \node[flowstep,right=2cm of a] (b) {B's handler is suspended};
+    \node[flowstep,below=of a] (as) {A saves its kernel \code{rsp}};
+    \node[flowstep,active,below=of b] (br) {B resumes in \fn{schedule}};
+    \node[flowstep,below=of br] (bu) {B returns to ring 3};
+    \node[flowstep,below=of bu] (bs) {B saves its kernel \code{rsp}};
+    \node[flowstep,active] (ar) at (as.center |- bs.center)
+        {A resumes in \fn{schedule}};
+    \node[flowstep,below=of ar] (au) {A returns to ring 3};
+
+    \draw[link] (a)--(as);
+    \draw[link,dashed] (b)--(br);
+    \draw[ptr] (as)--node[above,font=\footnotesize]{A to B}(br);
+    \draw[link] (br)--node[right,font=\footnotesize]{\code{iretq}}(bu);
+    \draw[link] (bu)--node[right,font=\footnotesize]{Timer}(bs);
+    \draw[ptr] (bs)--node[above,font=\footnotesize]{B to A}(ar);
+    \draw[link] (ar)--node[right,font=\footnotesize]{\code{iretq}}(au);
+\end{tikzpicture}
+\caption{Two timer ticks. Each task resumes its own pending call
+before returning to its interrupted user program.}
+\end{figure}
+
+A finishes its timer handler, and the stub restores A's remaining registers. The final
+\code{iretq} restores the user \code{rip} and \code{rsp} saved when A was interrupted. A
+continues exactly where it left off.
+
+\clearpage                                                                               % <----- end of section 6
+
+\section{Exit, waiting, and cleanup}                                                     % <----- begin of section 7
+
+A timer interrupt suspends a task so that it can resume later. When a task exits, the
+kernel removes it from the run queue and switches to a successor. A different task can
+then reclaim its memory.
+
+\subsection{How a task reaches \code{task\_exit}}
+
+When \fn{main} returns in \code{hello}, \code{\_start} puts the return value in
+\code{rdi}, places \code{SYS\_EXIT} in \code{rax}, and executes \code{int 0x80}. The CPU
+enters ring 0 through IDT entry 128. The stub saves the registers and calls
+\fn{idt\_common\_handler}, which passes the frame to \fn{syscall\_dispatch}. The
+dispatcher recognizes \code{SYS\_EXIT} and calls \fn{task\_exit}.
+
+A user fault also reaches \fn{task\_exit} through the exception handler. A kernel task
+can reach it simply by returning from its entry function. The initial stack in
+Figure~\ref{fig:new-task-stack} already contains the address of \code{task\_exit} for
+that return.
+
+\subsection{Why exit and cleanup are separate}
+
+The exiting task disables interrupts, removes itself from the circular queue, and marks
+itself \code{TASK\_DEAD}. It selects its successor, loads the successor's address space,
+updates \code{tss.rsp0}, and calls \code{switch\_context}.
+
+Why leave the old kernel stack allocated? Until the assembly changes \code{rsp}, the 
+exiting task is still using that stack. Even the call to \code{switch\_context} needs 
+space for its return address and saved registers. Once the switch completes, another task
+can safely free it.
+
+\subsection{Waiting for a task and reclaiming its memory}
+
+The ELF test passes the task pointer from \fn{elf\_spawn} to \fn{task\_join}. While the
+target is alive, the waiting task executes \code{hlt}. Timer interrupts allow other tasks
+to run. When the waiter resumes and observes \code{TASK\_DEAD}, the join returns.
+
+The caller then invokes \fn{task\_reap}. For an ELF task, the \code{user\_pages} records
+identify the program and stack mappings. The reaper removes those mappings, returns the
+frames to the physical memory manager, and releases the private pml4. It frees the kernel
+stack and finally the task record. The ownership flag protects the shared kernel mappings
+used by ordinary kernel tasks.
+
+\subsection{What happens if loading fails?}
+
+During loading, \fn{elf\_spawn} records each allocated user page. If a later step fails,
+the loader uses those records to undo the partial load. On success it copies the records
+into the new task before queuing it. From that point, \fn{task\_reap} handles
+reclamation.
+
+\note{Page-table ownership}
+After a successful launch, \fn{task\_reap} releases the address space. If loading fails,
+\fn{elf\_rollback} handles cleanup instead. Both paths free the user frames, then call
+\fn{vmm\_destroy\_user\_pml4} to free the lower-half tables and pml4. The upper-half
+tables stay shared.
+
+\end{document}                                                                           % <----- end of section 7

@@ -5,4 +5,12 @@ kernel/rootfs/bin
 
 user/out
 
+docs/*.aux
+docs/*.fdb_latexmk
+docs/*.fls
+docs/*.log
+docs/*.synctex.gz
+docs/*.out
+docs/*.toc
+
 *.DS_Store
