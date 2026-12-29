@@ -3,8 +3,12 @@
 
 #include "kutil/consts.h"
 
+enum vmm_error {
+    VMM_ERR_MAP_FAILED = 1
+};
+
 void     vmm_init();
-void     vmm_map(uint64_t*, uint64_t, uint64_t, uint64_t);
+int      vmm_map(uint64_t*, uint64_t, uint64_t, uint64_t);
 void     vmm_unmap(uint64_t*, uint64_t);
 uint64_t vmm_alloc(uint64_t*, uint64_t, uint8_t, uint64_t);
 uint64_t vmm_translate(uint64_t);

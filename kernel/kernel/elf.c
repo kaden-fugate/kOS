@@ -305,6 +305,10 @@ static int elf_validate_pheader(const uint8_t *img, uint64_t img_size,
 
             if (vaddr < prev_end && prev_start < segment_end)
                 return ELF_ERR_SEG_OVERLAP;
+
+            if (page_floor(vaddr) < align_to_page(prev_end) &&
+                page_floor(prev_start) < align_to_page(segment_end))
+                return ELF_ERR_SEG_PAGE_OVERLAP;
         }
 
         if (executable && entry >= vaddr && entry < segment_end)
@@ -427,7 +431,10 @@ static int elf_map_zeroed_page(uint64_t *pml4, mapped_page *mapped, uint16_t *n_
     
     // set to zero, map it
     memset(PHYS_TO_VIRT(phys), 0, PAGE_SIZE);
-    vmm_map(pml4, virt, phys, flags);
+    if (vmm_map(pml4, virt, phys, flags) != OK) {
+        pmm_free(phys, 0);
+        return ELF_ERR_SPAWN_SEG_MAP;
+    }
 
     // record this page so elf_spawn can free it if something fails later on
     mapped[*n_mapped].phys = phys;
@@ -490,6 +497,9 @@ static int elf_map_stack(uint64_t *pml4, mapped_page *mapped, uint16_t *n_mapped
         if (rc != OK) {
             if (rc == ELF_ERR_SPAWN_SEG_PAGE_ALLOC)
                 return ELF_ERR_SPAWN_STACK_PAGE_ALLOC;
+
+            if (rc == ELF_ERR_SPAWN_SEG_MAP)
+                return ELF_ERR_SPAWN_STACK_MAP;
 
             return rc;
         }

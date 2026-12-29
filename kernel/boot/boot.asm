@@ -142,9 +142,9 @@ enable_paging:
     mov eax, p4_table
     mov cr3, eax
 
-    mov ecx, 0xC0000080      ; EFER MSR
+    mov ecx, 0xC0000080          ; EFER MSR
     rdmsr
-    or eax, 1 << 8           ; LME (long mode enable)
+    or eax, (1 << 8) | (1 << 11) ; LME (long mode enable) and NXE
     wrmsr
 
     mov eax, cr0
