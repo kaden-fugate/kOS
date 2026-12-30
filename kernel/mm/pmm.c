@@ -381,9 +381,10 @@ void pmm_init(uint32_t info_addr) {
     uint64_t reserved_start = 0x100000;
     uint64_t reserved_end   = (dat_ptr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     pmm_reserve_range(reserved_start, reserved_end);
+    pmm_reserve_range(0, PAGE_SIZE);
 
-    serial_printf("[pmm_init]:\tkernel reserve size: %u\n", 
-        reserved_end * PAGE_SIZE - reserved_start * PAGE_SIZE);
+    serial_printf("[pmm_init] kernel reserve size: %u\n",
+        reserved_end - reserved_start);
 
     ent_ptr = ent_start;                                                       // [SECTION 3.0 -> 1]
     while (ent_ptr < ent_end) {                                                // [SECTION 3.0 -> 2] each entry...
@@ -520,7 +521,7 @@ uint64_t pmm_check() {
         uint64_t n = 0;
         struct free_block *prev = 0x0;
         for (struct free_block *c = free_list[ord]; c; c = c->next) {
-            if (++n > total_blocks) { errors++; break; }                 // cycle
+            if (++n > total_blocks) { errors++; break; }                  // cycle
             if (c->prev != prev) errors++;                                // back-link mismatch
             uint64_t frame = DIRECT_VIRT_TO_PHYS(c) / PAGE_SIZE;
             if (frame % (1ULL << ord)) errors++;                          // misaligned for its order
@@ -531,27 +532,6 @@ uint64_t pmm_check() {
     }
     irq_restore(f);
     return errors;
-}
-
-void pmm_test() {
-    uint64_t total_alloc  = 0x0;
-    uint64_t phys_list    = pmm_alloc(9);
-    uint64_t *p_free_list = PHYS_TO_VIRT(phys_list);
-    uint64_t i = 0;
-    
-    for (; (p_free_list[i] = pmm_alloc(0)) != 0x0; i++) {
-        total_alloc += PAGE_SIZE;
-    }
-
-    serial_printf("[kernel_main] ALL MEM ALLOC'D: %u\n", total_alloc);
-
-    uint64_t j = 0;
-    for (; j < i; j++) {
-        pmm_free(p_free_list[j], 0);
-    }
-    pmm_free(phys_list, 9);
-
-    serial_print("[kernel_main] ALL MEM FREED.\n");
 }
 
 int pmm_reserve_range(uint64_t start, uint64_t end) {

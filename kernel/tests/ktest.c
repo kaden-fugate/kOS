@@ -11,15 +11,15 @@
 
 #include "kutil/consts.h"
 
-#include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "mm/heap.h"
 
 #include "heap_stress.h"
 #include "pmm_stress.h"
-#include "vmm_stress.h"
+#include "pmm_test.h"
 #include "tss_test.h"
 #include "user_mode_test.h"
+#include "vmm_stress.h"
 
 uint8_t stall() {
     while( !(current == &boot_task && current->next == &boot_task) ) 
@@ -29,6 +29,7 @@ uint8_t stall() {
 }
 
 void ktest_pre_mt(void (*p)(uint32_t, uint32_t)) {
+    int rc = OK;
     serial_print("Welcome to kOS.\n");
 
     uint64_t rip;
@@ -45,7 +46,18 @@ void ktest_pre_mt(void (*p)(uint32_t, uint32_t)) {
     // int x = 1 / 0;
     // serial_print("If you see this, IDT didn't work! :(\n");
 
-    pmm_test();
+    rc = pmm_test();
+    if (rc != OK) {
+        serial_printf(
+            "[ktest_pre_mt] pmm_test() failed.\n"
+            "[ktest_pre_mt] (error %d) %s\n\n",
+            rc, pmm_test_error_desc(rc)
+        );
+    }
+    else {
+        serial_printf("[ktest_pre_mt] pmm_test success.\n\n");
+    }
+
     vmm_test();
     heap_test();
     initramfs_validate();
